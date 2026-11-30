@@ -4,6 +4,9 @@
   lib,
   ...
 }:
+let
+  lan = config.homelab.networks.${config.networking.hostName}.lan;
+in
 {
   imports = [
     ./age-secrets.nix
@@ -47,10 +50,9 @@
   };
 
   # SSH is open on the LAN only. The tailnet is a trusted interface already.
-  networking.firewall.interfaces.${
-    config.homelab.networks.${config.networking.hostName}.lan.interface
-  }.allowedTCPPorts =
-    [ 22 ];
+  networking.firewall.interfaces = lib.mkIf (lan != null) {
+    ${lan.interface}.allowedTCPPorts = [ 22 ];
+  };
 
   security = {
     doas.enable = lib.mkDefault false;

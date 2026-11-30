@@ -29,5 +29,5 @@ in
       user = "root";
       path = (deployLib nixos.pkgs.stdenv.hostPlatform.system).activate.nixos nixos;
     };
-  }) self.nixosConfigurations;
+  }) (lib.filterAttrs (_: nixos: nixos.config.users.users ? deploy) self.nixosConfigurations);
 }

@@ -10,6 +10,7 @@ let
   hostDefaults = {
     system = "x86_64-linux";
     channel = "";
+    deploy = true;
   };
 
   hostMeta =
@@ -29,7 +30,6 @@ let
     (./. + "/_common/default.nix")
     ../../users/root
     ../../users/mikey
-    ../../users/deploy
   ];
 
   # Every hostname a host serves, from its routes, so split DNS can point each name at
@@ -79,13 +79,16 @@ in
           nixosModules = self.nixosModules;
         };
       };
-      modules = commonModules ++ [
-        self.inputs."home-manager${meta.channel}".nixosModules.home-manager
-        (./. + "/${name}/configuration.nix")
-        homeManagerCfg
-        splitDnsRecords
-        allHostsServices
-      ];
+      modules =
+        commonModules
+        ++ lib.optional meta.deploy ../../users/deploy
+        ++ [
+          self.inputs."home-manager${meta.channel}".nixosModules.home-manager
+          (./. + "/${name}/configuration.nix")
+          homeManagerCfg
+          splitDnsRecords
+          allHostsServices
+        ];
     }
   );
 }
