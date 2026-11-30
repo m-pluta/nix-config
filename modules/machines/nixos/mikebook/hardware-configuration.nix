@@ -1,5 +1,5 @@
-# These values come from the old NixOS installation. Run nixos-generate-config
-# and replace this file before you install.
+# The disk IDs are for the current NixOS and EFI partitions. If you format a
+# partition, run nixos-generate-config and replace this file.
 {
   config,
   lib,
