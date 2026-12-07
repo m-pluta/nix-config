@@ -22,8 +22,9 @@
         ];
         group = "mikey";
         openssh.authorizedKeys.keys = [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINe+skoB2pgfMgyvHY0XRc/ki+8X7eTxzWzPH/DDrTaj mikey@mikebook"
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINe+skoB2pgfMgyvHY0XRc/ki+8X7eTxzWzPH/DDrTaj mikey@mikebook-ubuntu"
           "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHCcBOLxpnZq29yWhzfk5rrrWLPOhd2PnhoUukBNcUUX mikey@mikephone"
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIESUXcwoQXvCJWybfpe8oTZLTHrB0I4L9JJ4g13nIN3w mikey@mikebook-nix"
         ];
       };
     };
