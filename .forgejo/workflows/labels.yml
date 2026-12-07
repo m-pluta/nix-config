@@ -1,0 +1,19 @@
+name: labels
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+      - unlabeled
+
+jobs:
+  do-not-merge:
+    runs-on: nix
+    steps:
+      - name: Fail while the DO NOT MERGE label is set
+        if: contains(github.event.pull_request.labels.*.name, 'DO NOT MERGE')
+        run: |
+          echo "The DO NOT MERGE label is set." >&2
+          exit 1
