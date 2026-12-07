@@ -97,6 +97,10 @@ in
           DEFAULT_MERGE_STYLE = "squash";
           DEFAULT_UPDATE_STYLE = "rebase";
         };
+        # Mirror sync job
+        "cron.update_mirrors" = {
+          SCHEDULE = "@every 1m";
+        };
       };
     };
     age.secrets."${service}-kanidm-secret".file =
