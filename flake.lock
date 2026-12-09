@@ -328,11 +328,11 @@
     "secrets": {
       "flake": false,
       "locked": {
-        "lastModified": 1796774797,
-        "narHash": "sha256-oZZW5ipACx9O32DuIlV+E++bgEvsxCtuyRotgjlC85I=",
+        "lastModified": 1796787763,
+        "narHash": "sha256-e+jQFZ25pND+fFkIL7VPB6gSzoYETPhjWsS0nY7aCck=",
         "ref": "refs/heads/main",
-        "rev": "586675fe8a628fb1e696a6839574e7c622527327",
-        "revCount": 47,
+        "rev": "8a87dd0902f87623c6adecdc7d62abad32f13388",
+        "revCount": 48,
         "type": "git",
         "url": "ssh://forgejo@git.mpluta.dev/mikey/nix-secrets.git"
       },

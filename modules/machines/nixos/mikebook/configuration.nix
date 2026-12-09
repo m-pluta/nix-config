@@ -38,6 +38,14 @@
   programs.niri.enable = true;
   programs.firefox.enable = true;
 
+  # Shell
+  programs.direnv.enable = true;
+  programs.starship.enable = true;
+  programs.fzf = {
+    keybindings = true;
+    fuzzyCompletion = true;
+  };
+
   # Audio
   security.rtkit.enable = true;
   services.pulseaudio.enable = false;
@@ -58,6 +66,8 @@
     pkgs.chezmoi
     pkgs.claude-code
     pkgs.discord
+    pkgs.fd
+    pkgs.forgejo-cli
     pkgs.ghostty
     pkgs.git
     pkgs.gparted
@@ -65,6 +75,7 @@
     pkgs.python3
     pkgs.qbittorrent
     pkgs.spotify
+    pkgs.unzip
     pkgs.vim
     pkgs.wl-clipboard
     pkgs.zellij
