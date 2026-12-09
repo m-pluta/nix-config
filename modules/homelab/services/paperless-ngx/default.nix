@@ -63,8 +63,14 @@ in
     # Paperless's Kanidm provider settings, which hold the client secret
     systemd.services."${service}-kanidm-env" = {
       description = "Write Paperless's Kanidm provider settings";
-      before = [ "paperless-scheduler.service" ];
-      requiredBy = [ "paperless-scheduler.service" ];
+      before = [
+        "paperless-secret-key.service"
+        "paperless-scheduler.service"
+      ];
+      requiredBy = [
+        "paperless-secret-key.service"
+        "paperless-scheduler.service"
+      ];
       environment = {
         CLIENT_ID = service;
         ENV_DIR = kanidmEnvDir;
