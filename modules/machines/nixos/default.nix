@@ -86,6 +86,7 @@ in
       modules =
         commonModules
         ++ lib.optional (meta.deployment == "push") ../../users/deploy
+        ++ lib.optional (meta.deployment == "pull") ../../misc/comin
         ++ [
           (./. + "/${name}/configuration.nix")
           homeManagerCfg

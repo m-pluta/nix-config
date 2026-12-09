@@ -1,3 +1,3 @@
 {
-  deployment = "manual";
+  deployment = "pull";
 }

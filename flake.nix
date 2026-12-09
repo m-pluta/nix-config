@@ -40,6 +40,10 @@
       inputs.disko.follows = "disko";
       inputs.flake-parts.follows = "flake-parts";
     };
+    comin = {
+      url = "github:nlewo/comin";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     deploy-rs = {
       url = "github:serokell/deploy-rs";
       inputs.nixpkgs.follows = "nixpkgs";
