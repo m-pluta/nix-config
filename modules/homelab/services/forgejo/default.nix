@@ -83,10 +83,6 @@ in
           DEFAULT_PRIVATE = "private";
           DEFAULT_REPO_UNITS = "repo.code,repo.issues,repo.pulls,repo.packages,repo.actions";
         };
-        mirror = {
-          DEFAULT_INTERVAL = "1h";
-          MIN_INTERVAL = "1m";
-        };
         oauth2_client = {
           ENABLE_AUTO_REGISTRATION = true;
           USERNAME = "nickname";
@@ -96,10 +92,6 @@ in
         "repository.pull-request" = {
           DEFAULT_MERGE_STYLE = "squash";
           DEFAULT_UPDATE_STYLE = "rebase";
-        };
-        # Mirror sync job
-        "cron.update_mirrors" = {
-          SCHEDULE = "@every 1m";
         };
       };
     };
