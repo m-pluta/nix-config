@@ -20,7 +20,7 @@ in
         name = "origin";
         url = "ssh://forgejo@${forge}/mikey/nix-config.git";
         branches.main.name = "main";
-        poller.period = 5;
+        poller.period = 60;
         auth = {
           username = "forgejo";
           ssh_deploy_key_path = key;
