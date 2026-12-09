@@ -58,7 +58,6 @@
 
   services.printing.enable = true;
   services.tailscale.enable = true;
-  homelab.services.ntfy.failedUnitAlerts.enable = false;
   services.mullvad-vpn = {
     enable = true;
     gui.enable = true;

@@ -49,17 +49,17 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1796635704,
-        "narHash": "sha256-cbRRXdwLBYkGL74keUyH8rI2I1B1KojfXG3PHWXWqok=",
-        "owner": "nlewo",
-        "repo": "comin",
-        "rev": "547a10f3a3ff24c776425bc518f06c778de06d89",
-        "type": "github"
+        "lastModified": 1796856768,
+        "narHash": "sha256-HMyrgkkrWMcpB+i31uOBrPC7db6pEsb4vTGH5brTXRM=",
+        "ref": "refs/heads/main",
+        "rev": "0b50912c58f905a14aa8ac0adec353e5d8b2e8b8",
+        "revCount": 560,
+        "type": "git",
+        "url": "https://git.mpluta.dev/mikey/comin.git"
       },
       "original": {
-        "owner": "nlewo",
-        "repo": "comin",
-        "type": "github"
+        "type": "git",
+        "url": "https://git.mpluta.dev/mikey/comin.git"
       }
     },
     "deploy-rs": {

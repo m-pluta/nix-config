@@ -41,7 +41,7 @@
       inputs.flake-parts.follows = "flake-parts";
     };
     comin = {
-      url = "github:nlewo/comin";
+      url = "git+https://git.mpluta.dev/mikey/comin.git";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     deploy-rs = {

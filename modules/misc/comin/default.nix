@@ -28,13 +28,18 @@ in
         };
       }
     ];
-    desktop.enable = true;
-  };
-
-  # The notifier exits when comin restarts.
-  systemd.user.services.comin-desktop.serviceConfig = {
-    Restart = "on-failure";
-    RestartSec = 5;
+    desktop = {
+      enable = true;
+      notifications = [
+        "eval-failed"
+        "build-started"
+        "build-failed"
+        "deployment-started"
+        "deployment-finished"
+        "deployment-failed"
+        "reboot-required"
+      ];
+    };
   };
 
   # Access to the secrets input for root
