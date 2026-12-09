@@ -58,6 +58,7 @@
 
   services.printing.enable = true;
   services.tailscale.enable = true;
+  homelab.motd.enable = false;
   services.mullvad-vpn = {
     enable = true;
     gui.enable = true;
