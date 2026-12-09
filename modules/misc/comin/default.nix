@@ -21,6 +21,8 @@ in
         url = "ssh://forgejo@${forge}/mikey/nix-config.git";
         branches.main.name = "main";
         poller.period = 60;
+        # Fetch on each push. The Forgejo webhook publishes it with the push tag.
+        subscriber.url = "https://${config.homelab.services.ntfy.url}/nix-config/sse?tags=push";
         auth = {
           username = "forgejo";
           ssh_deploy_key_path = key;
@@ -30,15 +32,10 @@ in
     ];
     desktop = {
       enable = true;
-      notifications = [
-        "eval-failed"
-        "build-started"
-        "build-failed"
-        "deployment-started"
-        "deployment-finished"
-        "deployment-failed"
-        "reboot-required"
-      ];
+      notifications = {
+        started = false;
+        suspend = false;
+      };
     };
   };
 
