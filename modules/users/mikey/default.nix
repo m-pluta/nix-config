@@ -15,6 +15,7 @@
       mikey = {
         uid = 1000;
         isNormalUser = true;
+        description = "Michal Pluta";
         hashedPasswordFile = config.age.secrets.user-password-mikey.path;
         extraGroups = [
           "wheel"

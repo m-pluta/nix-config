@@ -2,7 +2,6 @@
   config,
   lib,
   pkgs,
-  inputs,
   ...
 }:
 let
@@ -10,11 +9,6 @@ let
   serviceLib = import ../lib.nix { inherit lib; };
   hl = config.homelab;
   cfg = hl.services.${service};
-  # Unstable packages with the nixpkgs config of the host
-  unstablePkgs = import inputs.nixpkgs-unstable {
-    inherit (pkgs.stdenv.hostPlatform) system;
-    inherit (config.nixpkgs) config;
-  };
 in
 {
   options.homelab.services.${service} =
@@ -48,8 +42,6 @@ in
   config = lib.mkIf cfg.enable {
     services.changedetection-io = {
       enable = true;
-      # nixpkgs-unstable until NixOS 26.11
-      package = unstablePkgs.changedetection-io;
       listenAddress = "127.0.0.1";
       port = cfg.port;
       baseURL = "https://${cfg.url}";

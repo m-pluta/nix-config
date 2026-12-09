@@ -41,13 +41,15 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          pr=$(bin/list-hosts HEAD)
+          list() { nix eval --json --accept-flake-config "$1#nixosConfigurations" --apply builtins.attrNames; }
+
+          pr=$(list .)
           echo "pr-hosts=$pr" >> "$GITHUB_OUTPUT"
 
           # Base and combined host lists, for pull requests
           if [ -n "$BASE_SHA" ]; then
             git fetch --depth 1 origin "$BASE_SHA"
-            base=$(bin/list-hosts "$BASE_SHA")
+            base=$(list "git+file://$PWD?rev=$BASE_SHA&shallow=1")
             echo "base-hosts=$base" >> "$GITHUB_OUTPUT"
             echo "all-hosts=$(jq -cn --argjson a "$base" --argjson b "$pr" '$a + $b | unique')" >> "$GITHUB_OUTPUT"
           fi

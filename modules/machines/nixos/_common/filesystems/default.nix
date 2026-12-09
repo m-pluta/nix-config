@@ -4,8 +4,6 @@ let
   zfsEnabled = zfsFilesystems != { };
 in
 {
-  disko.zfs.enable = true;
-
   services = lib.mkIf zfsEnabled {
     zfs = {
       autoScrub.enable = true;

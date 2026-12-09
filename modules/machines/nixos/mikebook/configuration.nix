@@ -1,0 +1,59 @@
+{
+  pkgs,
+  ...
+}:
+{
+  imports = [ ./hardware-configuration.nix ];
+
+  networking = {
+    hostName = "mikebook";
+    networkmanager.enable = true;
+  };
+  users.users.mikey.extraGroups = [ "networkmanager" ];
+
+  # This host asks for the sudo password. The servers do not.
+  security.sudo.wheelNeedsPassword = true;
+
+  boot.loader.systemd-boot.netbootxyz.enable = true;
+
+  # Login screen and desktop
+  services.displayManager.gdm.enable = true;
+  services.xserver.xkb.layout = "gb";
+  programs.niri.enable = true;
+  programs.firefox.enable = true;
+
+  # Audio
+  security.rtkit.enable = true;
+  services.pulseaudio.enable = false;
+  services.pipewire = {
+    enable = true;
+    alsa.enable = true;
+    alsa.support32Bit = true;
+    pulse.enable = true;
+  };
+
+  services.printing.enable = true;
+  services.tailscale.enable = true;
+
+  environment.systemPackages = [
+    pkgs.age
+    pkgs.bitwarden-desktop
+    pkgs.chezmoi
+    pkgs.claude-code
+    pkgs.ghostty
+    pkgs.git
+    pkgs.noctalia
+    pkgs.python3
+    pkgs.vim
+    pkgs.wl-clipboard
+    pkgs.zellij
+  ];
+
+  home-manager.users.mikey = {
+    xdg.configFile."ghostty/config".text = ''
+      gtk-titlebar = false
+    '';
+  };
+
+  system.stateVersion = "26.05";
+}

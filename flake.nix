@@ -8,6 +8,7 @@
     nixpkgs = {
       url = "github:nixos/nixpkgs/nixos-26.11";
     };
+    # For Immich only, until its machine learning builds on stable
     nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable-small";
     flake-parts = {
       url = "github:hercules-ci/flake-parts";

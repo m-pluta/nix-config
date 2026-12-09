@@ -6,7 +6,7 @@
   ];
   imports = [ inputs.treefmt-nix.flakeModule ];
   perSystem =
-    { pkgs, inputs', ... }:
+    { pkgs, ... }:
     let
       # Lets bash-completion find the just completion through XDG_DATA_DIRS in the dev shell.
       justCompletion = pkgs.runCommand "just-completion" { } ''
@@ -31,8 +31,7 @@
           pkgs.age
           pkgs.jq
           pkgs.opentofu
-          # Unstable for the dynamic completion that the host completion builds on.
-          inputs'.nixpkgs-unstable.legacyPackages.just
+          pkgs.just
           pkgs.nh
           pkgs.mosh
           pkgs.nixos-rebuild-ng

@@ -28,6 +28,7 @@
 
   networking.hostId = "f859d24b";
   boot.supportedFilesystems = [ "zfs" ];
+  disko.zfs.enable = true;
   boot.zfs.forceImportRoot = false;
   services.zfs.autoSnapshot = {
     enable = true;

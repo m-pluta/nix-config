@@ -3,6 +3,7 @@
   self,
   lib,
   withSystem,
+  hostMeta,
   ...
 }:
 let
@@ -29,5 +30,5 @@ in
       user = "root";
       path = (deployLib nixos.pkgs.stdenv.hostPlatform.system).activate.nixos nixos;
     };
-  }) self.nixosConfigurations;
+  }) (lib.filterAttrs (name: _: hostMeta.${name}.deployment == "push") self.nixosConfigurations);
 }

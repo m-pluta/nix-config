@@ -7,29 +7,32 @@ let
   entries = builtins.attrNames (builtins.readDir ./.);
   hostNames = builtins.filter (dir: builtins.pathExists (./. + "/${dir}/configuration.nix")) entries;
 
-  hostDefaults = {
-    system = "x86_64-linux";
-    channel = "";
-  };
-
   hostMeta =
     name:
-    hostDefaults
-    // (
-      if builtins.pathExists (./. + "/${name}/meta.nix") then import (./. + "/${name}/meta.nix") else { }
-    );
+    let
+      meta = import (./. + "/${name}/meta.nix");
+    in
+    assert lib.assertOneOf "deployment of ${name}" meta.deployment [
+      "push"
+      "pull"
+      "manual"
+    ];
+    meta;
 
   commonModules = [
-    ../../homelab
-    ../../misc/wifi
+    # Flake inputs
     self.inputs.agenix.nixosModules.default
+    self.inputs.autoaspm.nixosModules.default
     self.inputs.disko.nixosModules.disko
     self.inputs.disko-zfs.nixosModules.default
-    self.inputs.autoaspm.nixosModules.default
+    self.inputs.home-manager.nixosModules.home-manager
+
+    # Local modules
     (./. + "/_common/default.nix")
-    ../../users/root
+    ../../homelab
+    ../../misc/wifi
     ../../users/mikey
-    ../../users/deploy
+    ../../users/root
   ];
 
   # Every hostname a host serves, from its routes, so split DNS can point each name at
@@ -65,13 +68,14 @@ let
   };
 in
 {
+  _module.args.hostMeta = lib.genAttrs hostNames hostMeta;
+
   flake.nixosConfigurations = lib.genAttrs hostNames (
     name:
     let
       meta = hostMeta name;
     in
-    self.inputs."nixpkgs${meta.channel}".lib.nixosSystem {
-      system = meta.system;
+    self.inputs.nixpkgs.lib.nixosSystem {
       specialArgs = {
         inherit (self) inputs;
         keys = import "${self.inputs.secrets}/keys.nix";
@@ -79,13 +83,15 @@ in
           nixosModules = self.nixosModules;
         };
       };
-      modules = commonModules ++ [
-        self.inputs."home-manager${meta.channel}".nixosModules.home-manager
-        (./. + "/${name}/configuration.nix")
-        homeManagerCfg
-        splitDnsRecords
-        allHostsServices
-      ];
+      modules =
+        commonModules
+        ++ lib.optional (meta.deployment == "push") ../../users/deploy
+        ++ [
+          (./. + "/${name}/configuration.nix")
+          homeManagerCfg
+          splitDnsRecords
+          allHostsServices
+        ];
     }
   );
 }
