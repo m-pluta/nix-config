@@ -27,10 +27,6 @@ in
         };
       }
     ];
-    deployConfirmer = {
-      mode = "auto";
-      autoconfirm_duration = 300;
-    };
     desktop.enable = true;
   };
 
