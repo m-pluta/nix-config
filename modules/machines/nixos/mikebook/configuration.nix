@@ -50,6 +50,7 @@
 
   services.printing.enable = true;
   services.tailscale.enable = true;
+  homelab.services.ntfy.failedUnitAlerts.enable = false;
 
   environment.systemPackages = [
     pkgs.age

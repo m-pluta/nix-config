@@ -30,6 +30,12 @@ in
     desktop.enable = true;
   };
 
+  # The notifier exits when comin restarts.
+  systemd.user.services.comin-desktop.serviceConfig = {
+    Restart = "on-failure";
+    RestartSec = 5;
+  };
+
   # Access to the secrets input for root
   systemd.services.comin.path = [ pkgs.gitMinimal ];
   programs.ssh = {
