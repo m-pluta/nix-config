@@ -57,10 +57,14 @@
     pkgs.bitwarden-desktop
     pkgs.chezmoi
     pkgs.claude-code
+    pkgs.discord
     pkgs.ghostty
     pkgs.git
+    pkgs.gparted
     pkgs.noctalia
     pkgs.python3
+    pkgs.qbittorrent
+    pkgs.spotify
     pkgs.vim
     pkgs.wl-clipboard
     pkgs.zellij
