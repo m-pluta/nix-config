@@ -12,38 +12,28 @@ let
   cfg = hl.services.${service};
 in
 {
-  options.homelab.services.${service} =
-    serviceLib.mkServiceOptions {
-      port = 8009;
-      url = "cloud.${hl.mainDomain}";
-      shortcut = "cloud";
-      configDir = "/var/lib/${service}";
-      monitoredServices = [
-        "phpfpm-nextcloud.service"
-      ];
-      auth.oidc = {
-        enable = true;
-        redirectPaths = [ "/apps/user_oidc/code" ];
-        # user_oidc accepts only RS256 token signatures. Kanidm uses ES256 by default.
-        extraClientSettings.enableLegacyCrypto = true;
-      };
-      homepage = {
-        name = "Nextcloud";
-        description = "File sync and sharing";
-        icon = "nextcloud.svg";
-        category = "Services";
-      };
-    }
-    // {
-      admin.username = lib.mkOption {
-        type = lib.types.str;
-        default = "admin";
-      };
+  options.homelab.services.${service} = serviceLib.mkServiceOptions {
+    port = 8009;
+    url = "cloud.${hl.mainDomain}";
+    shortcut = "cloud";
+    configDir = "/var/lib/${service}";
+    monitoredServices = [
+      "phpfpm-nextcloud.service"
+    ];
+    auth.oidc = {
+      enable = true;
+      redirectPaths = [ "/apps/user_oidc/code" ];
+      # user_oidc accepts only RS256 token signatures. Kanidm uses ES256 by default.
+      extraClientSettings.enableLegacyCrypto = true;
     };
+    homepage = {
+      name = "Nextcloud";
+      description = "File sync and sharing";
+      icon = "nextcloud.svg";
+      category = "Services";
+    };
+  };
   config = lib.mkIf cfg.enable {
-    # Nextcloud's setup reads it through LoadCredential, so it stays root-only.
-    age.secrets."${service}-admin-password".file =
-      "${inputs.secrets}/services/${service}/admin-password.age";
     # Nextcloud requires nginx internally as its PHP-FPM frontend
     services.nginx.virtualHosts."nix-nextcloud".listen = [
       {
@@ -81,8 +71,6 @@ in
       appstoreEnable = true;
       config = {
         dbtype = "pgsql";
-        adminuser = cfg.admin.username;
-        adminpassFile = config.age.secrets."${service}-admin-password".path;
       };
     };
     age.secrets."${service}-kanidm-secret".file =

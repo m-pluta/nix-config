@@ -175,7 +175,6 @@ in
           extraDomainNames = lib.remove cert hostnames;
           dnsProvider = "cloudflare";
           dnsResolver = "1.1.1.1:53";
-          dnsPropagationCheck = true;
           group = config.services.caddy.group;
           environmentFile = config.age.secrets.cloudflare-dns-token.path;
         }) cfg.certificates;

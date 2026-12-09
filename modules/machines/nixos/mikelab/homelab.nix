@@ -73,7 +73,10 @@
       };
       ntfy.enable = true;
       changedetection.enable = true;
-      forgejo-runner.enable = true;
+      forgejo-runner = {
+        enable = true;
+        uuid = "04b05115-7b1c-4cec-bce9-02a969634130";
+      };
       audiobookshelf.enable = true;
       traces = {
         enable = true;

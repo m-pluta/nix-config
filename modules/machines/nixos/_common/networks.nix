@@ -4,6 +4,9 @@
   homelab.splitDns.resolverHost = "mikeway";
 
   homelab.networks = {
+    mikebook = {
+      mesh.v4 = "100.94.14.50";
+    };
     mikeway = {
       lan = {
         v4 = "192.168.100.1";
