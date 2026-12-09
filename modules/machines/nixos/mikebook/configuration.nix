@@ -15,6 +15,22 @@
   security.sudo.wheelNeedsPassword = true;
 
   boot.loader.systemd-boot.netbootxyz.enable = true;
+  swapDevices = [
+    {
+      device = "/swapfile";
+      size = 32 * 1024;
+    }
+  ];
+
+  hardware.bluetooth = {
+    enable = true;
+    powerOnBoot = true;
+  };
+
+  # Battery and heat
+  services.upower.enable = true;
+  services.power-profiles-daemon.enable = true;
+  services.thermald.enable = true;
 
   # Login screen and desktop
   services.displayManager.gdm.enable = true;
