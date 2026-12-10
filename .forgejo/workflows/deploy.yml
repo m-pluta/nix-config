@@ -17,32 +17,16 @@ jobs:
     outputs:
       deploy: ${{ steps.label.outputs.deploy }}
     steps:
+      # A manual run deploys. Its commit is the merge commit of the last pull request.
+      - name: Get the labels of the merged pull request
+        id: pr
+        if: github.event_name != 'workflow_dispatch'
+        uses: https://git.mpluta.dev/mikey/actions/pr-labels@main
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       - name: Check the NO DEPLOY label
         id: label
-        env:
-          EVENT: ${{ github.event_name }}
-          SERVER: ${{ github.server_url }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ "$EVENT" = workflow_dispatch ]; then
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          result=$(nix shell nixpkgs#curl nixpkgs#jq --command bash -c '
-            code=$(curl -sS -o pr.json -w "%{http_code}" -H "Authorization: token $TOKEN" \
-              "$SERVER/api/v1/repos/$REPO/commits/$SHA/pull")
-            case "$code" in
-              200) if jq -e "[.labels[].name] | index(\"NO DEPLOY\")" pr.json > /dev/null; then echo skip; else echo deploy; fi ;;
-              404) echo deploy ;;
-              *) echo "Unexpected status $code" >&2; exit 1 ;;
-            esac')
-          if [ "$result" = deploy ]; then
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: echo "deploy=${{ github.event_name == 'workflow_dispatch' || !contains(fromJSON(steps.pr.outputs.labels || '[]'), 'NO DEPLOY') }}" >> "$GITHUB_OUTPUT"
 
   list-hosts:
     needs: should-deploy
