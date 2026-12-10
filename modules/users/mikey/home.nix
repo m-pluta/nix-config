@@ -23,6 +23,7 @@
       pkgs.fd
       pkgs.forgejo-cli
       pkgs.fzf
+      pkgs.gh
       pkgs.helix
       pkgs.jujutsu
       pkgs.nix-direnv
