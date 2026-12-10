@@ -15,8 +15,11 @@
     # Packages for this user on all hosts
     packages = [
       pkgs.age
+      pkgs.bat
       pkgs.chezmoi
+      pkgs.difftastic
       pkgs.direnv
+      pkgs.eza
       pkgs.fd
       pkgs.forgejo-cli
       pkgs.fzf
@@ -24,6 +27,7 @@
       pkgs.jujutsu
       pkgs.nix-direnv
       pkgs.starship
+      pkgs.tokei
       pkgs.zellij
     ];
   };
