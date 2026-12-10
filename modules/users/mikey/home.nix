@@ -12,7 +12,15 @@
     username = "mikey";
     homeDirectory = "/home/mikey";
     stateVersion = "25.11";
-    packages = [ pkgs.helix ];
+    # Packages for this user on all hosts
+    packages = [
+      pkgs.age
+      pkgs.chezmoi
+      pkgs.fd
+      pkgs.forgejo-cli
+      pkgs.helix
+      pkgs.zellij
+    ];
   };
 
   imports = [

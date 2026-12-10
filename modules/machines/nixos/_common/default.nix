@@ -78,8 +78,11 @@ in
   # services.autoaspm.enable = lib.mkDefault true;
   # powerManagement.powertop.enable = lib.mkDefault true;
 
-  homelab.motd.enable = lib.mkDefault true;
-  homelab.services.ntfy.failedUnitAlerts.enable = lib.mkDefault true;
+  homelab = {
+    motd.enable = lib.mkDefault true;
+    tailscale.enable = lib.mkDefault true;
+    services.ntfy.failedUnitAlerts.enable = lib.mkDefault true;
+  };
 
   age = {
     identityPaths = [
@@ -91,6 +94,7 @@ in
     # Shell essentials
     jq
     ripgrep
+    unzip
     tmux
     tree
 

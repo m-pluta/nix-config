@@ -1,13 +1,23 @@
-{ config, inputs, ... }:
+{
+  config,
+  inputs,
+  lib,
+  ...
+}:
+let
+  # Packages for this user on this host only
+  hostHome = ./hosts + "/${config.networking.hostName}.nix";
+in
 {
   nix.settings.trusted-users = [ "mikey" ];
 
   home-manager.users.mikey.imports = [
     inputs.agenix.homeManagerModules.default
     inputs.nix-index-database.homeModules.nix-index
-    ./dots.nix
+    ./home.nix
     ./age.nix
-  ];
+  ]
+  ++ lib.optional (builtins.pathExists hostHome) hostHome;
 
   users = {
     mutableUsers = false;

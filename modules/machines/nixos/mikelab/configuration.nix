@@ -89,7 +89,6 @@ in
     description = "Primary server hosting storage and the self-hosted services";
     timeZone = "Europe/London";
     groups.media = 15000;
-    tailscale.enable = true;
     postgres = {
       enable = true;
       version = 17;

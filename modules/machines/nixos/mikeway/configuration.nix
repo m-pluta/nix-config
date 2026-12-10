@@ -11,7 +11,6 @@
   homelab = {
     enable = true;
     description = "Router and network gateway";
-    tailscale.enable = true;
     # Split-horizon DNS: each homelab name resolves to its host's address on the
     # client's network.
     splitDns.enable = true;

@@ -15,12 +15,6 @@
   security.sudo.wheelNeedsPassword = true;
 
   boot.loader.systemd-boot.netbootxyz.enable = true;
-  swapDevices = [
-    {
-      device = "/swapfile";
-      size = 32 * 1024;
-    }
-  ];
 
   hardware.bluetooth = {
     enable = true;
@@ -36,7 +30,6 @@
   services.displayManager.gdm.enable = true;
   services.xserver.xkb.layout = "gb";
   programs.niri.enable = true;
-  programs.firefox.enable = true;
 
   # Shell
   programs.direnv.enable = true;
@@ -57,7 +50,6 @@
   };
 
   services.printing.enable = true;
-  services.tailscale.enable = true;
   homelab.motd.enable = false;
   services.mullvad-vpn = {
     enable = true;
@@ -65,31 +57,11 @@
   };
 
   environment.systemPackages = [
-    pkgs.age
-    pkgs.bitwarden-desktop
-    pkgs.chezmoi
-    pkgs.claude-code
-    pkgs.discord
-    pkgs.fd
-    pkgs.forgejo-cli
-    pkgs.ghostty
-    pkgs.git
+    pkgs.firefox
     pkgs.gparted
     pkgs.noctalia
-    pkgs.python3
-    pkgs.qbittorrent
-    pkgs.spotify
-    pkgs.unzip
-    pkgs.vim
     pkgs.wl-clipboard
-    pkgs.zellij
   ];
-
-  home-manager.users.mikey = {
-    xdg.configFile."ghostty/config".text = ''
-      gtk-titlebar = false
-    '';
-  };
 
   system.stateVersion = "26.05";
 }
