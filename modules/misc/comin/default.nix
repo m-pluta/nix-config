@@ -20,7 +20,7 @@ in
         name = "origin";
         url = "ssh://forgejo@${forge}/mikey/nix-config.git";
         branches.main.name = "main";
-        poller.period = 60;
+        poller.period = 900;
         # Fetch on each push. The Forgejo webhook publishes it with the push tag.
         subscriber.url = "https://${config.homelab.services.ntfy.url}/nix-config/sse?tags=push";
         auth = {
