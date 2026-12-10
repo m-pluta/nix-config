@@ -30,8 +30,9 @@ in
         };
       }
     ];
+    # Notifications on hosts with a desktop
     desktop = {
-      enable = true;
+      enable = config.services.graphical-desktop.enable;
       notifications = {
         started = false;
         suspend = false;
