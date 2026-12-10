@@ -89,6 +89,8 @@ in
           # Link existing accounts by logging in to them
           ACCOUNT_LINKING = "login";
         };
+        # Webhooks can call ntfy, which is on the tailnet
+        webhook.ALLOWED_HOST_LIST = hl.services.ntfy.url;
         "repository.pull-request" = {
           DEFAULT_MERGE_STYLE = "squash";
           DEFAULT_UPDATE_STYLE = "rebase";
