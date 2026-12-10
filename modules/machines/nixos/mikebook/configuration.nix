@@ -14,6 +14,8 @@
   # This host asks for the sudo password. The servers do not.
   security.sudo.wheelNeedsPassword = true;
 
+  systemd.user.settings.Manager.DefaultTimeoutStopSec = "10s";
+
   hardware.bluetooth = {
     enable = true;
     powerOnBoot = true;
