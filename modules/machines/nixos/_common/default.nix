@@ -68,12 +68,6 @@ in
   programs.git.enable = lib.mkDefault true;
   programs.mosh.enable = lib.mkDefault true;
   programs.htop.enable = lib.mkDefault true;
-  programs.neovim = {
-    enable = lib.mkDefault true;
-    viAlias = lib.mkDefault true;
-    vimAlias = lib.mkDefault true;
-    defaultEditor = lib.mkDefault true;
-  };
 
   # services.autoaspm.enable = lib.mkDefault true;
   # powerManagement.powertop.enable = lib.mkDefault true;
@@ -93,6 +87,7 @@ in
   environment.systemPackages = with pkgs; [
     # Shell essentials
     jq
+    neovim
     ripgrep
     unzip
     tmux

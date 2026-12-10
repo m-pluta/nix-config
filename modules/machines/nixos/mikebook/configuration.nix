@@ -31,14 +31,6 @@
   services.xserver.xkb.layout = "gb";
   programs.niri.enable = true;
 
-  # Shell
-  programs.direnv.enable = true;
-  programs.starship.enable = true;
-  programs.fzf = {
-    keybindings = true;
-    fuzzyCompletion = true;
-  };
-
   # Audio
   security.rtkit.enable = true;
   services.pulseaudio.enable = false;

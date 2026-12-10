@@ -16,16 +16,17 @@
     packages = [
       pkgs.age
       pkgs.chezmoi
+      pkgs.direnv
       pkgs.fd
       pkgs.forgejo-cli
+      pkgs.fzf
       pkgs.helix
+      pkgs.jujutsu
+      pkgs.nix-direnv
+      pkgs.starship
       pkgs.zellij
     ];
   };
-
-  imports = [
-    ./gitconfig.nix
-  ];
 
   programs.nix-index.enable = true;
   programs.home-manager.enable = true;

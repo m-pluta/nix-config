@@ -9,8 +9,4 @@
     pkgs.qbittorrent
     pkgs.spotify
   ];
-
-  xdg.configFile."ghostty/config".text = ''
-    gtk-titlebar = false
-  '';
 }
