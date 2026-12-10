@@ -26,6 +26,9 @@
   services.power-profiles-daemon.enable = true;
   services.thermald.enable = true;
 
+  # Fingerprint login and sudo
+  services.fprintd.enable = true;
+
   # Login screen and desktop
   services.displayManager.gdm.enable = true;
   services.xserver.xkb.layout = "gb";
