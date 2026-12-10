@@ -14,8 +14,6 @@
   # This host asks for the sudo password. The servers do not.
   security.sudo.wheelNeedsPassword = true;
 
-  boot.loader.systemd-boot.netbootxyz.enable = true;
-
   hardware.bluetooth = {
     enable = true;
     powerOnBoot = true;
