@@ -26,6 +26,7 @@
       pkgs.helix
       pkgs.jujutsu
       pkgs.nix-direnv
+      pkgs.poop
       pkgs.starship
       pkgs.tokei
       pkgs.zellij
