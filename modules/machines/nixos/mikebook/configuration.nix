@@ -127,6 +127,8 @@
   systemd.services.mullvad-exclude-tailscale =
     let
       nft = lib.getExe pkgs.nftables;
+      ip = "${pkgs.iproute2}/bin/ip";
+      tsRule = "priority 5207 fwmark 0x80000/0xff0000 lookup main";
       mark = "ct mark set 0x00000f41 meta mark set 0x6d6f6c65";
       rules = pkgs.writeText "mullvad-exclude-tailscale.nft" ''
         table inet mullvad-exclude-tailscale
@@ -136,6 +138,7 @@
             type route hook output priority -100; policy accept;
             ip daddr 100.64.0.0/10 ${mark};
             ip6 daddr fd7a:115c:a1e0::/48 ${mark};
+            meta mark & 0x00ff0000 == 0x00080000 ct mark set 0x00000f41;
           }
           chain incoming {
             type filter hook input priority -100; policy accept;
@@ -151,8 +154,19 @@
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${nft} -f ${rules}";
-        ExecStop = "${nft} delete table inet mullvad-exclude-tailscale";
+        ExecStart = [
+          "${nft} -f ${rules}"
+          # Tailscale packets use the main table before the Mullvad rule
+          "-${ip} rule del ${tsRule}"
+          "${ip} rule add ${tsRule}"
+          "-${ip} -6 rule del ${tsRule}"
+          "${ip} -6 rule add ${tsRule}"
+        ];
+        ExecStop = [
+          "${nft} delete table inet mullvad-exclude-tailscale"
+          "-${ip} rule del ${tsRule}"
+          "-${ip} -6 rule del ${tsRule}"
+        ];
       };
     };
 
