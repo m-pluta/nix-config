@@ -1,4 +1,5 @@
 {
+  lib,
   pkgs,
   ...
 }:
@@ -122,6 +123,38 @@
     enable = true;
     gui.enable = true;
   };
+  # Send Tailscale traffic around the Mullvad tunnel
+  systemd.services.mullvad-exclude-tailscale =
+    let
+      nft = lib.getExe pkgs.nftables;
+      mark = "ct mark set 0x00000f41 meta mark set 0x6d6f6c65";
+      rules = pkgs.writeText "mullvad-exclude-tailscale.nft" ''
+        table inet mullvad-exclude-tailscale
+        delete table inet mullvad-exclude-tailscale
+        table inet mullvad-exclude-tailscale {
+          chain outgoing {
+            type route hook output priority -100; policy accept;
+            ip daddr 100.64.0.0/10 ${mark};
+            ip6 daddr fd7a:115c:a1e0::/48 ${mark};
+          }
+          chain incoming {
+            type filter hook input priority -100; policy accept;
+            iifname "tailscale0" ${mark};
+          }
+        }
+      '';
+    in
+    {
+      description = "Send Tailscale traffic around the Mullvad tunnel";
+      wantedBy = [ "multi-user.target" ];
+      before = [ "mullvad-daemon.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${nft} -f ${rules}";
+        ExecStop = "${nft} delete table inet mullvad-exclude-tailscale";
+      };
+    };
 
   environment.systemPackages = [
     pkgs.firefox
