@@ -32,7 +32,18 @@
   # Login screen and desktop
   services.displayManager.gdm.enable = true;
   services.xserver.xkb.layout = "gb";
-  programs.niri.enable = true;
+  services.desktopManager.gnome.enable = true;
+
+  # GNOME extensions for mikey
+  home-manager.users.mikey.programs.gnome-shell = {
+    enable = true;
+    extensions = [
+      { package = pkgs.gnomeExtensions.tiling-shell; }
+      { package = pkgs.gnomeExtensions.tailscale-qs; }
+    ];
+  };
+  # Tailscale control for mikey, for the Tailscale extension
+  services.tailscale.extraSetFlags = [ "--operator=mikey" ];
 
   # Audio
   security.rtkit.enable = true;
@@ -54,7 +65,6 @@
   environment.systemPackages = [
     pkgs.firefox
     pkgs.gparted
-    pkgs.noctalia
     pkgs.wl-clipboard
   ];
 
