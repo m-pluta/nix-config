@@ -23,16 +23,26 @@ boot host: (rebuild "boot" host)
 
 switch host: (rebuild "switch" host)
 
-# Copies the flake and its inputs to the build host, which evaluates, builds
-# and activates from there
+# Copies the flake and its inputs to the build host, which evaluates and
+# builds. Other hosts activate from the build host. The local host copies the
+# system back and activates here with sudo.
 [private]
 rebuild action host:
   #!/usr/bin/env bash
   set -euo pipefail
+  local_host=$([ "{{host}}" = "$(uname -n)" ] && echo true || echo false)
   if [ -z "{{build_host}}" ]; then
-    exec nixos-rebuild-ng {{action}} --flake .#{{host}} --target-host {{host}} --sudo
+    if $local_host; then
+      exec nixos-rebuild {{action}} --flake .#{{host}} --sudo
+    fi
+    exec nixos-rebuild {{action}} --flake .#{{host}} --target-host {{host}} --sudo
   fi
   src=$(nix flake archive --to ssh-ng://{{build_host}} --json | jq -r .path)
+  if $local_host; then
+    out=$(ssh -A {{build_host}} nix build --no-link --print-out-paths --option accept-flake-config true "$src#nixosConfigurations.{{host}}.config.system.build.toplevel")
+    nix copy --from ssh-ng://{{build_host}} --no-check-sigs --substitute-on-destination "$out"
+    exec nixos-rebuild {{action}} --store-path "$out" --sudo
+  fi
   target="{{ if host == build_host { "" } else { "--target-host " + host } }}"
   ssh -A {{build_host}} nixos-rebuild {{action}} --flake "$src#{{host}}" $target --sudo --option accept-flake-config true
 
