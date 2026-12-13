@@ -10,9 +10,9 @@ Makes sure that a pull request is safe to merge. It checks the flake, builds eac
 
 Deploys the push hosts after each merge to `main`, unless the merged pull request has the `NO DEPLOY` label. See [deployment.md](deployment.md).
 
-## labels.yml
+## Work in progress
 
-Stops a pull request from merging while it has the `DO NOT MERGE` label.
+To stop a pull request from merging, start its title with `WIP:`. Forgejo does not merge it until the prefix is removed.
 
 ## update-flake-lock.yml
 
