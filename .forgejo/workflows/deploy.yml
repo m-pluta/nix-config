@@ -28,34 +28,15 @@ jobs:
         id: label
         run: echo "deploy=${{ github.event_name == 'workflow_dispatch' || !contains(fromJSON(steps.pr.outputs.labels || '[]'), 'NO DEPLOY') }}" >> "$GITHUB_OUTPUT"
 
-  list-hosts:
-    needs: should-deploy
-    if: github.ref == 'refs/heads/main' && needs.should-deploy.outputs.deploy == 'true'
-    runs-on: nix
-    outputs:
-      list: ${{ steps.hosts.outputs.list }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: https://git.mpluta.dev/mikey/actions/forge-ssh@main
-        with:
-          key: ${{ secrets.SECRETS_REPOSITORY_PRIVATE_KEY }}
-      - name: Trust the checkout for git
-        run: git config --global --add safe.directory "${PWD}"
-      - name: List the hosts
-        id: hosts
-        run: |
-          list=$(nix eval --json --accept-flake-config .#deploy.nodes --apply builtins.attrNames)
-          echo "list=$list" >> "$GITHUB_OUTPUT"
-
   deploy:
     name: deploy ${{ matrix.host }}
-    needs: [should-deploy, list-hosts]
+    needs: should-deploy
     if: github.ref == 'refs/heads/main' && needs.should-deploy.outputs.deploy == 'true'
     runs-on: nix
     strategy:
       fail-fast: false
       matrix:
-        host: ${{ fromJSON(needs.list-hosts.outputs.list) }}
+        host: [mikelab, mikeway]
     steps:
       - uses: actions/checkout@v4
       - uses: https://git.mpluta.dev/mikey/actions/forge-ssh@main

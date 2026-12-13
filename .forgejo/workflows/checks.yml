@@ -23,44 +23,12 @@ jobs:
       - name: Check the flake
         run: nix flake check --accept-flake-config --all-systems
 
-  list-hosts:
-    runs-on: nix
-    outputs:
-      pr-hosts: ${{ steps.hosts.outputs.pr-hosts }}
-      base-hosts: ${{ steps.hosts.outputs.base-hosts }}
-      all-hosts: ${{ steps.hosts.outputs.all-hosts }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: https://git.mpluta.dev/mikey/actions/forge-ssh@main
-        with:
-          key: ${{ secrets.SECRETS_REPOSITORY_PRIVATE_KEY }}
-      - name: Trust the checkout for git
-        run: git config --global --add safe.directory "${PWD}"
-      - name: List the hosts
-        id: hosts
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          list() { nix eval --json --accept-flake-config "$1#nixosConfigurations" --apply builtins.attrNames; }
-
-          pr=$(list .)
-          echo "pr-hosts=$pr" >> "$GITHUB_OUTPUT"
-
-          # Base and combined host lists, for pull requests
-          if [ -n "$BASE_SHA" ]; then
-            git fetch --depth 1 origin "$BASE_SHA"
-            base=$(list "git+file://$PWD?rev=$BASE_SHA&shallow=1")
-            echo "base-hosts=$base" >> "$GITHUB_OUTPUT"
-            echo "all-hosts=$(jq -cn --argjson a "$base" --argjson b "$pr" '$a + $b | unique')" >> "$GITHUB_OUTPUT"
-          fi
-
   build:
-    needs: list-hosts
     runs-on: nix
     strategy:
       fail-fast: false
       matrix:
-        host: ${{ fromJSON(needs.list-hosts.outputs.pr-hosts) }}
+        host: [mikebook, mikelab, mikeway]
     steps:
       - uses: actions/checkout@v4
       - uses: https://git.mpluta.dev/mikey/actions/forge-ssh@main
@@ -108,13 +76,12 @@ jobs:
   diff:
     if: github.event_name == 'pull_request'
     needs:
-      - list-hosts
       - build
     runs-on: nix
     strategy:
       fail-fast: false
       matrix:
-        host: ${{ fromJSON(needs.list-hosts.outputs.all-hosts || '[]') }}
+        host: [mikebook, mikelab, mikeway]
     env:
       HOST: ${{ matrix.host }}
       MARKER: "<!-- diff:${{ matrix.host }} -->"
@@ -133,28 +100,24 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          BASE_HOSTS: ${{ needs.list-hosts.outputs.base-hosts }}
-          PR_HOSTS: ${{ needs.list-hosts.outputs.pr-hosts }}
         run: |
           build() { # build <flake-dir>
             nix build --no-link --print-out-paths --accept-flake-config \
               "$1#nixosConfigurations.$HOST.config.system.build.toplevel"
           }
-          has_host() { # has_host <host-list>
-            jq -e --arg h "$HOST" 'index($h)' <<< "$1" > /dev/null
-          }
+          config="modules/machines/nixos/$HOST/configuration.nix"
+          git fetch --depth 1 origin "$BASE_SHA" >&2
 
           {
             echo "$MARKER"
             echo "### Diff / $HOST"
             echo
-            if ! has_host "$BASE_HOSTS"; then
+            if ! git cat-file -e "$BASE_SHA:$config" 2>/dev/null; then
               echo "New host."
-            elif ! has_host "$PR_HOSTS"; then
+            elif [ ! -e "$config" ]; then
               echo "Removed by this PR."
             else
               {
-                git fetch --depth 1 origin "$BASE_SHA"
                 git worktree add /tmp/base "$BASE_SHA"
                 git config --global --add safe.directory /tmp/base
               } >&2
@@ -210,14 +173,13 @@ jobs:
     if: github.event_name == 'pull_request' && always()
     needs:
       - lint
-      - list-hosts
       - build
       - readme
     runs-on: nix
     steps:
       - name: Check the results
         run: |
-          for result in "${{ needs.lint.result }}" "${{ needs.list-hosts.result }}" \
-            "${{ needs.build.result }}" "${{ needs.readme.result }}"; do
+          for result in "${{ needs.lint.result }}" "${{ needs.build.result }}" \
+            "${{ needs.readme.result }}"; do
             [ "$result" = success ] || { echo "A needed job ended with: $result"; exit 1; }
           done
