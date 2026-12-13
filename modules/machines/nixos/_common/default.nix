@@ -66,7 +66,10 @@ in
   };
 
   programs.git.enable = lib.mkDefault true;
-  programs.mosh.enable = lib.mkDefault true;
+  programs.mosh = {
+    enable = lib.mkDefault true;
+    openFirewall = false;
+  };
   programs.htop.enable = lib.mkDefault true;
 
   # services.autoaspm.enable = lib.mkDefault true;
