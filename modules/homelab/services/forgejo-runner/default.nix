@@ -81,6 +81,10 @@ in
       '';
     };
 
+    # Deploy jobs run in this runner, so a switch must not stop it.
+    # Restart it by hand to apply a new runner config.
+    systemd.services.forgejo-runner-default.restartIfChanged = false;
+
     virtualisation.podman.enable = true;
     # Job containers deploy to this host over its own LAN address. Each job gets its own
     # Podman network, so the rule covers every Podman bridge.
