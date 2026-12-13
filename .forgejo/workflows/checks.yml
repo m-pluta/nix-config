@@ -23,12 +23,40 @@ jobs:
       - name: Check the flake
         run: nix flake check --accept-flake-config --all-systems
 
+  list-hosts:
+    runs-on: nix
+    outputs:
+      pr-hosts: ${{ steps.hosts.outputs.pr-hosts }}
+      all-hosts: ${{ steps.hosts.outputs.all-hosts }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: List the hosts
+        id: hosts
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          list() { # list <checkout-dir>
+            nix-instantiate --eval --strict --json bin/hosts.nix --argstr dir "$1" | jq -c keys
+          }
+
+          pr=$(list "$PWD")
+          echo "pr-hosts=$pr" >> "$GITHUB_OUTPUT"
+
+          # Hosts in the base and in the pull request, for the diff jobs
+          if [ -n "$BASE_SHA" ]; then
+            git fetch --depth 1 origin "$BASE_SHA"
+            git worktree add --detach /tmp/base "$BASE_SHA"
+            base=$(list /tmp/base)
+            echo "all-hosts=$(jq -cn --argjson a "$base" --argjson b "$pr" '$a + $b | unique')" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: list-hosts
     runs-on: nix
     strategy:
       fail-fast: false
       matrix:
-        host: [mikebook, mikelab, mikeway]
+        host: ${{ fromJSON(needs.list-hosts.outputs.pr-hosts) }}
     steps:
       - uses: actions/checkout@v4
       - uses: https://git.mpluta.dev/mikey/actions/forge-ssh@main
@@ -76,12 +104,13 @@ jobs:
   diff:
     if: github.event_name == 'pull_request'
     needs:
+      - list-hosts
       - build
     runs-on: nix
     strategy:
       fail-fast: false
       matrix:
-        host: [mikebook, mikelab, mikeway]
+        host: ${{ fromJSON(needs.list-hosts.outputs.all-hosts || '[]') }}
     env:
       HOST: ${{ matrix.host }}
       MARKER: "<!-- diff:${{ matrix.host }} -->"
@@ -173,13 +202,14 @@ jobs:
     if: github.event_name == 'pull_request' && always()
     needs:
       - lint
+      - list-hosts
       - build
       - readme
     runs-on: nix
     steps:
       - name: Check the results
         run: |
-          for result in "${{ needs.lint.result }}" "${{ needs.build.result }}" \
-            "${{ needs.readme.result }}"; do
+          for result in "${{ needs.lint.result }}" "${{ needs.list-hosts.result }}" \
+            "${{ needs.build.result }}" "${{ needs.readme.result }}"; do
             [ "$result" = success ] || { echo "A needed job ended with: $result"; exit 1; }
           done

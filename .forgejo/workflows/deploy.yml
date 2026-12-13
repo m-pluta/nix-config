@@ -28,15 +28,32 @@ jobs:
         id: label
         run: echo "deploy=${{ github.event_name == 'workflow_dispatch' || !contains(fromJSON(steps.pr.outputs.labels || '[]'), 'NO DEPLOY') }}" >> "$GITHUB_OUTPUT"
 
+  # The hosts that CI deploys: the hosts with the deployment "push".
+  list-hosts:
+    if: github.ref == 'refs/heads/main'
+    runs-on: nix
+    outputs:
+      hosts: ${{ steps.hosts.outputs.hosts }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: List the hosts
+        id: hosts
+        run: |
+          hosts=$(nix-instantiate --eval --strict --json bin/hosts.nix --argstr dir "$PWD" \
+            | jq -c '[to_entries[] | select(.value == "push") | .key]')
+          echo "hosts=$hosts" >> "$GITHUB_OUTPUT"
+
   deploy:
     name: deploy ${{ matrix.host }}
-    needs: should-deploy
+    needs:
+      - should-deploy
+      - list-hosts
     if: github.ref == 'refs/heads/main' && needs.should-deploy.outputs.deploy == 'true'
     runs-on: nix
     strategy:
       fail-fast: false
       matrix:
-        host: [mikelab, mikeway]
+        host: ${{ fromJSON(needs.list-hosts.outputs.hosts) }}
     steps:
       - uses: actions/checkout@v4
       - uses: https://git.mpluta.dev/mikey/actions/forge-ssh@main

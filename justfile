@@ -15,6 +15,10 @@ readme out="README.md":
   (grep -B 99999 "BEGIN SERVICE LIST" README.md && nix eval --offline --raw --file bin/generateServicesTable.nix && grep -A 99999 "END SERVICE LIST" README.md) > {{out}}.tmp
   mv {{out}}.tmp {{out}}
 
+# Print the hosts of a checkout with their deployment, as JSON
+hosts dir=".":
+  nix-instantiate --eval --strict --json bin/hosts.nix --argstr dir "$(realpath {{dir}})"
+
 dry-activate host: (rebuild "dry-activate" host)
 
 test host: (rebuild "test" host)
