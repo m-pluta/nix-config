@@ -81,6 +81,10 @@ in
       '';
     };
 
+    # Deploy jobs run in this runner, so a switch must not stop it.
+    # Restart it by hand to apply a new runner config.
+    systemd.services.forgejo-runner-default.restartIfChanged = false;
+
     virtualisation.podman.enable = true;
     # Job containers deploy to this host over its own LAN address. Each job gets its own
     # Podman network, so the rule covers every Podman bridge.
@@ -115,18 +119,24 @@ in
             ATTIC_CACHE = hl.services.attic.cache;
             FORGEJO_HOST = hl.services.forgejo.url;
           };
-          # Keep the Nix store across jobs. A named volume is seeded from the
-          # image on first use, so image updates need `podman volume rm nix-store`.
+          # Keep the Nix store and the Nix cache (evaluation and fetcher caches)
+          # across jobs. A named volume is seeded from the image on first use, so
+          # image updates need `podman volume rm nix-store`.
           # The runner drops every volume that is not listed in valid_volumes.
           container = {
             options = lib.concatStringsSep " " (
               [
                 "--device /dev/fuse"
                 "-v nix-store:/nix"
+                "-v nix-cache:/root/.cache/nix"
               ]
               ++ lib.mapAttrsToList (source: target: "-v ${source}:${target}:ro") sshMounts
             );
-            valid_volumes = [ "nix-store" ] ++ lib.attrNames sshMounts;
+            valid_volumes = [
+              "nix-store"
+              "nix-cache"
+            ]
+            ++ lib.attrNames sshMounts;
             # Labels point at :latest, so pull every time to pick up new releases.
             force_pull = true;
           };

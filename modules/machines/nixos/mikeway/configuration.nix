@@ -25,6 +25,8 @@
     services.home-assistant.enable = true;
   };
 
+  services.iperf3.enable = true;
+
   networking.hostId = "f859d24b";
   boot.supportedFilesystems = [ "zfs" ];
   disko.zfs.enable = true;

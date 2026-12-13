@@ -33,6 +33,8 @@
   services.displayManager.gdm.enable = true;
   services.xserver.xkb.layout = "gb";
   services.desktopManager.gnome.enable = true;
+  # No mDNS on the Wi-Fi
+  services.avahi.openFirewall = false;
 
   # GNOME extensions and hotkeys for mikey
   home-manager.users.mikey =

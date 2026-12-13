@@ -27,30 +27,26 @@ jobs:
     runs-on: nix
     outputs:
       pr-hosts: ${{ steps.hosts.outputs.pr-hosts }}
-      base-hosts: ${{ steps.hosts.outputs.base-hosts }}
       all-hosts: ${{ steps.hosts.outputs.all-hosts }}
     steps:
       - uses: actions/checkout@v4
-      - uses: https://git.mpluta.dev/mikey/actions/forge-ssh@main
-        with:
-          key: ${{ secrets.SECRETS_REPOSITORY_PRIVATE_KEY }}
-      - name: Trust the checkout for git
-        run: git config --global --add safe.directory "${PWD}"
       - name: List the hosts
         id: hosts
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          list() { nix eval --json --accept-flake-config "$1#nixosConfigurations" --apply builtins.attrNames; }
+          list() { # list <checkout-dir>
+            nix-instantiate --eval --strict --json bin/hosts.nix --argstr dir "$1" | jq -c keys
+          }
 
-          pr=$(list .)
+          pr=$(list "$PWD")
           echo "pr-hosts=$pr" >> "$GITHUB_OUTPUT"
 
-          # Base and combined host lists, for pull requests
+          # Hosts in the base and in the pull request, for the diff jobs
           if [ -n "$BASE_SHA" ]; then
             git fetch --depth 1 origin "$BASE_SHA"
-            base=$(list "git+file://$PWD?rev=$BASE_SHA&shallow=1")
-            echo "base-hosts=$base" >> "$GITHUB_OUTPUT"
+            git worktree add --detach /tmp/base "$BASE_SHA"
+            base=$(list /tmp/base)
             echo "all-hosts=$(jq -cn --argjson a "$base" --argjson b "$pr" '$a + $b | unique')" >> "$GITHUB_OUTPUT"
           fi
 
@@ -133,28 +129,24 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          BASE_HOSTS: ${{ needs.list-hosts.outputs.base-hosts }}
-          PR_HOSTS: ${{ needs.list-hosts.outputs.pr-hosts }}
         run: |
           build() { # build <flake-dir>
             nix build --no-link --print-out-paths --accept-flake-config \
               "$1#nixosConfigurations.$HOST.config.system.build.toplevel"
           }
-          has_host() { # has_host <host-list>
-            jq -e --arg h "$HOST" 'index($h)' <<< "$1" > /dev/null
-          }
+          config="modules/machines/nixos/$HOST/configuration.nix"
+          git fetch --depth 1 origin "$BASE_SHA" >&2
 
           {
             echo "$MARKER"
             echo "### Diff / $HOST"
             echo
-            if ! has_host "$BASE_HOSTS"; then
+            if ! git cat-file -e "$BASE_SHA:$config" 2>/dev/null; then
               echo "New host."
-            elif ! has_host "$PR_HOSTS"; then
+            elif [ ! -e "$config" ]; then
               echo "Removed by this PR."
             else
               {
-                git fetch --depth 1 origin "$BASE_SHA"
                 git worktree add /tmp/base "$BASE_SHA"
                 git config --global --add safe.directory /tmp/base
               } >&2

@@ -42,10 +42,7 @@ in
     weekly = 4;
     monthly = 12;
   };
-  services.iperf3 = {
-    enable = true;
-    openFirewall = true;
-  };
+  services.iperf3.enable = true;
   # AMD GPU
   hardware.graphics.enable = true;
   hardware.amdgpu.initrd.enable = true;

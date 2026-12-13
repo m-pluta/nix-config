@@ -90,15 +90,10 @@ in
       echo -e "$smb_password\n$smb_password\n" | ${lib.getExe' pkgs.samba "smbpasswd"} -a -s ${cfg.user}
     '';
 
-    networking.firewall = {
-      allowedTCPPorts = [ 5357 ];
-      allowedUDPPorts = [ 3702 ];
-    };
-
     services = {
       samba = {
         enable = true;
-        openFirewall = true;
+        openFirewall = false;
         settings = {
           global = lib.mkMerge [
             {
@@ -127,6 +122,7 @@ in
       samba-wsdd.enable = true; # make shares visible for windows 10 clients
       avahi = {
         enable = true;
+        openFirewall = false;
         nssmdns4 = true;
         publish = {
           enable = true;
