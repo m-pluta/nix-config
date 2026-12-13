@@ -1,7 +1,6 @@
 {
   config,
   lib,
-  pkgs,
   inputs,
   ...
 }:
@@ -10,13 +9,8 @@ let
   serviceLib = import ../lib.nix { inherit lib; };
   hl = config.homelab;
   cfg = hl.services.${service};
-  unstable = inputs.nixpkgs-unstable;
 in
 {
-  # Immich 3 until NixOS 26.11
-  disabledModules = [ "services/web-apps/immich.nix" ];
-  imports = [ "${unstable}/nixos/modules/services/web-apps/immich.nix" ];
-
   options.homelab.services.${service} =
     serviceLib.mkServiceOptions {
       port = 2283;
@@ -47,6 +41,21 @@ in
       };
     };
   config = lib.mkIf cfg.enable {
+    # openexr 3.5.4 in NixOS 26.11 asks for newer build and scikit-build-core
+    # than nixpkgs has, so immich-machine-learning does not build.
+    # Remove when nixpkgs builds openexr again.
+    nixpkgs.overlays = [
+      (_: prev: {
+        pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
+          (_: pyPrev: {
+            openexr = pyPrev.openexr.overridePythonAttrs (old: {
+              pypaBuildFlags = (old.pypaBuildFlags or [ ]) ++ [ "--skip-dependency-check" ];
+            });
+          })
+        ];
+      })
+    ];
+
     users.users.${service}.extraGroups = [
       "media"
       "video"
@@ -54,7 +63,6 @@ in
     ];
     services.${service} = {
       enable = true;
-      package = unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system}.immich;
       host = "127.0.0.1";
       port = cfg.port;
       mediaLocation = "${cfg.mediaDir}";
