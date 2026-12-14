@@ -95,6 +95,8 @@
           cycle-windows = noKeys;
           cycle-windows-backward = noKeys;
         };
+        # Allow volume up to 150%
+        "org/gnome/desktop/sound".allow-volume-above-100-percent = true;
         # Free Print for Flameshot
         "org/gnome/shell/keybindings".show-screenshot-ui = noKeys;
       }
