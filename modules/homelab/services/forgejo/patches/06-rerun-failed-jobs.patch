@@ -1,5 +1,10 @@
+Subject: Add re-run of the failed jobs of a run
+
+Add the route /actions/runs/{run}/rerun-failed and the button "Re-run failed jobs". The rerun includes the jobs that need a failed job.
+
+---
 diff --git a/options/locale/locale_en-US.ini b/options/locale/locale_en-US.ini
-index 2643adf007685..e898b0cddf8d8 100644
+index 2643adf..e898b0c 100644
 --- a/options/locale/locale_en-US.ini
 +++ b/options/locale/locale_en-US.ini
 @@ -1738,6 +1738,7 @@ pulls.create = Create pull request
@@ -11,7 +16,7 @@ index 2643adf007685..e898b0cddf8d8 100644
  pulls.reopen_to_merge = Please reopen this pull request to perform a merge.
  pulls.cant_reopen_deleted_branch = This pull request cannot be reopened because the branch was deleted.
 diff --git a/options/locale_next/locale_en-US.json b/options/locale_next/locale_en-US.json
-index ee54ff62f860e..3bc694d9efd7a 100644
+index ee54ff6..3bc694d 100644
 --- a/options/locale_next/locale_en-US.json
 +++ b/options/locale_next/locale_en-US.json
 @@ -1029,6 +1029,7 @@
@@ -23,7 +28,7 @@ index ee54ff62f860e..3bc694d9efd7a 100644
  	"actions.workflow.permissions_warning": "Job <code>%[1]s</code> or its workflow has a <code>permissions</code> field, which is not supported in Forgejo and will be ignored. Use <a href=\"%[2]s\">Authorized Integrations</a> to grant capabilities to this job instead.",
  	"actions.secrets.creation.value_description": "The value of a secret can be any text. Special characters are retained. CRLF (Windows-style line breaks) is automatically converted to LF. Encode the value with Base64 if linebreaks should be retained.",
 diff --git a/routers/web/repo/actions/view.go b/routers/web/repo/actions/view.go
-index 9c1b2100c56c8..b950fd759bfd0 100644
+index 9c1b210..b950fd7 100644
 --- a/routers/web/repo/actions/view.go
 +++ b/routers/web/repo/actions/view.go
 @@ -580,6 +580,38 @@ func Rerun(ctx *app_context.Context) {
@@ -66,7 +71,7 @@ index 9c1b2100c56c8..b950fd759bfd0 100644
  	runIndex := ctx.ParamsInt64("run")
  	jobIndex := ctx.ParamsInt64("job")
 diff --git a/routers/web/web.go b/routers/web/web.go
-index 0bb29dd846567..841adf28d2258 100644
+index 0bb29dd..841adf2 100644
 --- a/routers/web/web.go
 +++ b/routers/web/web.go
 @@ -1656,6 +1656,7 @@ func registerRoutes(m *web.Route) {
@@ -78,7 +83,7 @@ index 0bb29dd846567..841adf28d2258 100644
  					m.Post("/deprioritize", reqRepoActionsWriter, actions.DeprioritizeRun)
  				})
 diff --git a/services/actions/rerun.go b/services/actions/rerun.go
-index e0a018d903e99..78afe56cfd465 100644
+index e0a018d..78afe56 100644
 --- a/services/actions/rerun.go
 +++ b/services/actions/rerun.go
 @@ -28,6 +28,8 @@ var (
@@ -182,7 +187,7 @@ index e0a018d903e99..78afe56cfd465 100644
  // be assigned to the cancelled job and its associated task after cancellation; a non-terminal status will result in an
  // error. Nothing happens if the job has already been completed.
 diff --git a/templates/repo/actions/view.tmpl b/templates/repo/actions/view.tmpl
-index f599826289abf..b04f11e3e8921 100644
+index f599826..b04f11e 100644
 --- a/templates/repo/actions/view.tmpl
 +++ b/templates/repo/actions/view.tmpl
 @@ -17,6 +17,7 @@
@@ -194,7 +199,7 @@ index f599826289abf..b04f11e3e8921 100644
  		data-locale-delete-error="{{ctx.Locale.Tr "actions.runs.delete.error"}}"
  		data-locale-confirm-delete="{{ctx.Locale.Tr "actions.runs.delete.confirm_action"}}"
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index b22427a48c287..71d5be863cbf2 100644
+index b22427a..71d5be8 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
 @@ -156,6 +156,10 @@ export default {
@@ -219,7 +224,7 @@ index b22427a48c287..71d5be863cbf2 100644
              {{ locale.rerun_all }}
            </button>
 diff --git a/web_src/js/features/repo-action-view.ts b/web_src/js/features/repo-action-view.ts
-index f8033899a3a60..0174abef3ad8b 100644
+index f803389..0174abe 100644
 --- a/web_src/js/features/repo-action-view.ts
 +++ b/web_src/js/features/repo-action-view.ts
 @@ -36,6 +36,7 @@ export async function initRepositoryActionView() {

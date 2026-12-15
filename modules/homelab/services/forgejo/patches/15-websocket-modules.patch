@@ -1,6 +1,11 @@
+Subject: Add a WebSocket and a hub for events of actions
+
+Add a WebSocket server that uses only the standard library, and a hub that collects events of runs and jobs for each repository.
+
+---
 diff --git a/modules/actionslive/actionslive.go b/modules/actionslive/actionslive.go
 new file mode 100644
-index 0000000000000..3b4dacb4b29f0
+index 0000000..3b4dacb
 --- /dev/null
 +++ b/modules/actionslive/actionslive.go
 @@ -0,0 +1,140 @@
@@ -146,7 +151,7 @@ index 0000000000000..3b4dacb4b29f0
 +}
 diff --git a/modules/actionslive/actionslive_test.go b/modules/actionslive/actionslive_test.go
 new file mode 100644
-index 0000000000000..5fcd5144404a0
+index 0000000..5fcd514
 --- /dev/null
 +++ b/modules/actionslive/actionslive_test.go
 @@ -0,0 +1,63 @@
@@ -215,7 +220,7 @@ index 0000000000000..5fcd5144404a0
 +}
 diff --git a/modules/websocket/websocket.go b/modules/websocket/websocket.go
 new file mode 100644
-index 0000000000000..d715968824fcc
+index 0000000..d715968
 --- /dev/null
 +++ b/modules/websocket/websocket.go
 @@ -0,0 +1,268 @@
@@ -489,7 +494,7 @@ index 0000000000000..d715968824fcc
 +}
 diff --git a/modules/websocket/websocket_test.go b/modules/websocket/websocket_test.go
 new file mode 100644
-index 0000000000000..bc2406040a77f
+index 0000000..bc24060
 --- /dev/null
 +++ b/modules/websocket/websocket_test.go
 @@ -0,0 +1,207 @@

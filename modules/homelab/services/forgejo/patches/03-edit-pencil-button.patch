@@ -1,5 +1,10 @@
+Subject: Add a pencil button to start an edit without the menu
+
+The button shows to the left of the menu on the body and the comments that the user can edit. It replaces the Edit item of the menu.
+
+---
 diff --git a/templates/repo/issue/view_content/context_menu.tmpl b/templates/repo/issue/view_content/context_menu.tmpl
-index 2db02cde7fe6a..18cb712ce2ed6 100644
+index 2db02cd..18cb712 100644
 --- a/templates/repo/issue/view_content/context_menu.tmpl
 +++ b/templates/repo/issue/view_content/context_menu.tmpl
 @@ -1,3 +1,8 @@

@@ -1,0 +1,337 @@
+Subject: Add the live endpoint for events of actions
+
+Add /actions/live, let a handler take over the connection through the response wrappers of Forgejo, and send an event when a run, a job or its log changes.
+
+---
+diff --git a/models/actions/run.go b/models/actions/run.go
+index f72a08a..e31fb94 100644
+--- a/models/actions/run.go
++++ b/models/actions/run.go
+@@ -14,6 +14,7 @@ import (
+ 	"forgejo.org/models/db"
+ 	repo_model "forgejo.org/models/repo"
+ 	user_model "forgejo.org/models/user"
++	"forgejo.org/modules/actionslive"
+ 	"forgejo.org/modules/cache"
+ 	"forgejo.org/modules/git"
+ 	"forgejo.org/modules/json"
+@@ -464,6 +465,7 @@ func InsertRunJobs(ctx context.Context, run *ActionRun, jobs []*ActionRunJob) er
+ 				return err
+ 			}
+ 		}
++		actionslive.Publish(run.RepoID, actionslive.Event{RunID: run.ID})
+ 
+ 		// if there is a job in the waiting status, increase tasks version.
+ 		if hasWaiting {
+@@ -572,6 +574,8 @@ func UpdateRun(ctx context.Context, run *ActionRun, cols ...string) error {
+ 		return ErrActionRunOutOfDate
+ 	}
+ 
++	actionslive.Publish(run.RepoID, actionslive.Event{RunID: run.ID})
++
+ 	if len(cols) == 0 /* AllCols() */ || slices.Contains(cols, "status") {
+ 		clearRepoRunCountCache(ctx, run.RepoID)
+ 	}
+diff --git a/models/actions/run_job.go b/models/actions/run_job.go
+index 7bd6b4a..680777b 100644
+--- a/models/actions/run_job.go
++++ b/models/actions/run_job.go
+@@ -11,6 +11,7 @@ import (
+ 	"time"
+ 
+ 	"forgejo.org/models/db"
++	"forgejo.org/modules/actionslive"
+ 	"forgejo.org/modules/container"
+ 	"forgejo.org/modules/timeutil"
+ 	"forgejo.org/modules/util"
+@@ -288,6 +289,9 @@ func UpdateRunJobWithoutNotification(ctx context.Context, job *ActionRunJob, con
+ 	if err != nil {
+ 		return 0, err
+ 	}
++	if affected != 0 {
++		actionslive.Publish(job.RepoID, actionslive.Event{RunID: job.RunID, JobID: job.ID})
++	}
+ 
+ 	if affected == 0 || (!slices.Contains(cols, "status") && job.Status == 0) {
+ 		return affected, nil
+diff --git a/modules/web/handler.go b/modules/web/handler.go
+index e3f0b02..57d9bbe 100644
+--- a/modules/web/handler.go
++++ b/modules/web/handler.go
+@@ -4,8 +4,10 @@
+ package web
+ 
+ import (
++	"bufio"
+ 	goctx "context"
+ 	"fmt"
++	"net"
+ 	"net/http"
+ 	"reflect"
+ 
+@@ -43,6 +45,16 @@ func (r *responseWriter) Write(bytes []byte) (int, error) {
+ 	return r.respWriter.Write(bytes)
+ }
+ 
++// Unwrap gives the response writer that this one wraps, so that http.ResponseController finds its methods.
++func (r *responseWriter) Unwrap() http.ResponseWriter {
++	return r.respWriter
++}
++
++// Hijack lets a handler take over the connection, for a WebSocket.
++func (r *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
++	return http.NewResponseController(r.respWriter).Hijack()
++}
++
+ func (r *responseWriter) WriteHeader(statusCode int) {
+ 	r.status = statusCode
+ 	r.respWriter.WriteHeader(statusCode)
+diff --git a/routers/api/actions/runner/runner.go b/routers/api/actions/runner/runner.go
+index b57f072..020cea0 100644
+--- a/routers/api/actions/runner/runner.go
++++ b/routers/api/actions/runner/runner.go
+@@ -13,6 +13,7 @@ import (
+ 	repo_model "forgejo.org/models/repo"
+ 	user_model "forgejo.org/models/user"
+ 	"forgejo.org/modules/actions"
++	"forgejo.org/modules/actionslive"
+ 	"forgejo.org/modules/log"
+ 	"forgejo.org/modules/sync"
+ 	"forgejo.org/modules/util"
+@@ -379,6 +380,7 @@ func (*Service) UpdateLog(
+ 
+ 		res.Msg.AckIndex = task.LogLength
+ 		updateTaskColumns = append(updateTaskColumns, "log_indexes", "log_length", "log_size")
++		actionslive.Publish(task.RepoID, actionslive.Event{JobID: task.JobID, Log: true})
+ 	} else {
+ 		res.Msg.AckIndex = ack
+ 	}
+diff --git a/routers/common/middleware.go b/routers/common/middleware.go
+index 5c8283e..24fcd42 100644
+--- a/routers/common/middleware.go
++++ b/routers/common/middleware.go
+@@ -23,6 +23,13 @@ import (
+ 
+ // ProtocolMiddlewares returns HTTP protocol related middlewares, and it provides a global panic recovery
+ func ProtocolMiddlewares() (handlers []any) {
++	// keep the response writer of the server, for the handlers that take over the connection
++	handlers = append(handlers, func(next http.Handler) http.Handler {
++		return http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
++			next.ServeHTTP(resp, req.WithContext(context.WithRawResponseWriter(req.Context(), resp)))
++		})
++	})
++
+ 	// first, normalize the URL path
+ 	handlers = append(handlers, stripSlashesMiddleware)
+ 
+diff --git a/routers/web/repo/actions/live.go b/routers/web/repo/actions/live.go
+new file mode 100644
+index 0000000..5d9d3a9
+--- /dev/null
++++ b/routers/web/repo/actions/live.go
+@@ -0,0 +1,143 @@
++// Copyright 2026 The Forgejo Authors. All rights reserved.
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++package actions
++
++import (
++	"bufio"
++	"fmt"
++	"net"
++	"net/http"
++	"strings"
++	"time"
++
++	"forgejo.org/modules/actionslive"
++	"forgejo.org/modules/graceful"
++	"forgejo.org/modules/json"
++	"forgejo.org/modules/log"
++	"forgejo.org/modules/websocket"
++	app_context "forgejo.org/services/context"
++)
++
++const (
++	// The time between two pings. A page that does not answer is gone.
++	livePingTime = 30 * time.Second
++	liveReadTime = 90 * time.Second
++)
++
++// liveMessage is what a page receives when a run or a job of the repository changed.
++type liveMessage struct {
++	Events []actionslive.Event `json:"events"`
++}
++
++// Live keeps a WebSocket open to a page and sends it a message each time a run or a job of the repository
++// changes. The page asks for the new state by itself.
++func Live(ctx *app_context.Context) {
++	sub := actionslive.Subscribe(ctx.Repo.Repository.ID)
++	if sub == nil {
++		ctx.Error(http.StatusServiceUnavailable, "too many open pages")
++		return
++	}
++	defer sub.Close()
++
++	conn, err := websocket.Upgrade(ctx.Resp, ctx.Req, func() (net.Conn, *bufio.ReadWriter, error) {
++		return hijackLiveConnection(ctx)
++	})
++	if err != nil {
++		log.Debug("Cannot open the live connection: %v", err)
++		return
++	}
++	defer conn.Close()
++
++	// The page answers each ping, so it is gone when it sends nothing for this time.
++	conn.SetIdleTimeout(liveReadTime)
++
++	done := make(chan struct{})
++	// The page does not send anything we use, but reading is how we find out that it went away.
++	go func() {
++		defer close(done)
++		for {
++			if _, err := conn.ReadText(); err != nil {
++				return
++			}
++		}
++	}()
++
++	// Send a ping on a timer so that the connection stays open through proxies, and a lost page is noticed.
++	events := make(chan []actionslive.Event)
++	go func() {
++		defer close(events)
++		for {
++			batch := sub.Next(done)
++			if batch == nil {
++				return
++			}
++			select {
++			case events <- batch:
++			case <-done:
++				return
++			}
++		}
++	}()
++
++	shutdown := graceful.GetManager().ShutdownContext()
++	ping := time.NewTicker(livePingTime)
++	defer ping.Stop()
++	for {
++		select {
++		case batch, ok := <-events:
++			if !ok {
++				return
++			}
++			message, err := json.Marshal(liveMessage{Events: batch})
++			if err != nil {
++				log.Error("Cannot encode the live message: %v", err)
++				return
++			}
++			if err := conn.WriteText(message); err != nil {
++				return
++			}
++		case <-ping.C:
++			if err := conn.WritePing(); err != nil {
++				return
++			}
++		case <-done:
++			return
++		case <-shutdown.Done():
++			_ = conn.WriteClose(1001)
++			return
++		}
++	}
++}
++
++// hijackLiveConnection takes over the connection of the request. It asks the response writer of the context first.
++// When a wrapper in the way cannot give the connection, it asks the writer that the server gave.
++func hijackLiveConnection(ctx *app_context.Context) (net.Conn, *bufio.ReadWriter, error) {
++	conn, rw, err := http.NewResponseController(ctx.Resp).Hijack()
++	if err == nil {
++		return conn, rw, nil
++	}
++	raw := app_context.RawResponseWriter(ctx.Req.Context())
++	if raw == nil {
++		return nil, nil, fmt.Errorf("%w (writers: %s)", err, describeWriters(ctx.Resp))
++	}
++	conn, rw, rawErr := http.NewResponseController(raw).Hijack()
++	if rawErr != nil {
++		return nil, nil, fmt.Errorf("%w (writers: %s; server writer: %s)", rawErr, describeWriters(ctx.Resp), describeWriters(raw))
++	}
++	return conn, rw, nil
++}
++
++// describeWriters lists the types of a response writer and of the writers that it wraps.
++func describeWriters(w http.ResponseWriter) string {
++	var types []string
++	for w != nil {
++		types = append(types, fmt.Sprintf("%T", w))
++		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
++		if !ok {
++			break
++		}
++		w = unwrapper.Unwrap()
++	}
++	return strings.Join(types, " > ")
++}
+diff --git a/routers/web/web.go b/routers/web/web.go
+index cef40ee..96fff5e 100644
+--- a/routers/web/web.go
++++ b/routers/web/web.go
+@@ -1631,6 +1631,7 @@ func registerRoutes(m *web.Route) {
+ 			m.Post("/disable", reqRepoAdmin, actions.DisableWorkflowFile)
+ 			m.Post("/enable", reqRepoAdmin, actions.EnableWorkflowFile)
+ 			m.Post("/manual", reqRepoActionsWriter, actions.ManualRunWorkflow)
++			m.Get("/live", actions.Live)
+ 
+ 			m.Group("/runs", func() {
+ 				m.Get("/latest", actions.ViewLatest)
+diff --git a/services/context/response.go b/services/context/response.go
+index 8fc631e..347fdab 100644
+--- a/services/context/response.go
++++ b/services/context/response.go
+@@ -4,11 +4,28 @@
+ package context
+ 
+ import (
++	"bufio"
++	"context"
++	"net"
+ 	"net/http"
+ 
+ 	web_types "forgejo.org/modules/web/types"
+ )
+ 
++type rawResponseWriterKey struct{}
++
++// WithRawResponseWriter keeps the response writer that the server gave to the first handler of a request, before the
++// wrappers of Forgejo, so that a handler can take over the connection for a WebSocket.
++func WithRawResponseWriter(ctx context.Context, w http.ResponseWriter) context.Context {
++	return context.WithValue(ctx, rawResponseWriterKey{}, w)
++}
++
++// RawResponseWriter returns the response writer from WithRawResponseWriter, or nil.
++func RawResponseWriter(ctx context.Context) http.ResponseWriter {
++	w, _ := ctx.Value(rawResponseWriterKey{}).(http.ResponseWriter)
++	return w
++}
++
+ // ResponseWriter represents a response writer for HTTP
+ type ResponseWriter interface {
+ 	http.ResponseWriter
+@@ -51,6 +68,16 @@ func (r *Response) Write(bs []byte) (int, error) {
+ 	return size, nil
+ }
+ 
++// Unwrap gives the response writer that this one wraps, so that http.ResponseController finds its methods.
++func (r *Response) Unwrap() http.ResponseWriter {
++	return r.ResponseWriter
++}
++
++// Hijack lets a handler take over the connection, for a WebSocket.
++func (r *Response) Hijack() (net.Conn, *bufio.ReadWriter, error) {
++	return http.NewResponseController(r.ResponseWriter).Hijack()
++}
++
+ func (r *Response) Status() int {
+ 	return r.status
+ }

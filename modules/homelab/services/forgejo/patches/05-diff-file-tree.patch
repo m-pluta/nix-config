@@ -1,5 +1,10 @@
+Subject: Add a filter, folders first and dimming to the file tree
+
+Add a filter box above the file tree. Show folders before files, show larger text, and dim the files that the filter does not match.
+
+---
 diff --git a/options/locale/locale_en-US.ini b/options/locale/locale_en-US.ini
-index 7c95f79454313..2643adf007685 100644
+index 7c95f79..2643adf 100644
 --- a/options/locale/locale_en-US.ini
 +++ b/options/locale/locale_en-US.ini
 @@ -2486,6 +2486,8 @@ diff.image.swipe = Swipe
@@ -12,7 +17,7 @@ index 7c95f79454313..2643adf007685 100644
  release.releases = Releases
  release.detail = Release details
 diff --git a/templates/repo/diff/box.tmpl b/templates/repo/diff/box.tmpl
-index 48e03a9b6f076..45a204ef40242 100644
+index 48e03a9..45a204e 100644
 --- a/templates/repo/diff/box.tmpl
 +++ b/templates/repo/diff/box.tmpl
 @@ -87,7 +87,7 @@
@@ -25,7 +30,7 @@ index 48e03a9b6f076..45a204ef40242 100644
  				if (diffTreeVisible) document.getElementById('diff-file-tree').classList.remove('tw-hidden');
  			</script>
 diff --git a/web_src/css/repo.css b/web_src/css/repo.css
-index b76f11ac3e03e..bb418e0cfa97e 100644
+index b76f11a..bb418e0 100644
 --- a/web_src/css/repo.css
 +++ b/web_src/css/repo.css
 @@ -2389,8 +2389,8 @@ tbody.commit-list {
@@ -40,7 +45,7 @@ index b76f11ac3e03e..bb418e0cfa97e 100644
    overflow-block: auto;
  }
 diff --git a/web_src/js/components/DiffFileTree.vue b/web_src/js/components/DiffFileTree.vue
-index cd259186a142b..3ec112d88b883 100644
+index cd25918..3ec112d 100644
 --- a/web_src/js/components/DiffFileTree.vue
 +++ b/web_src/js/components/DiffFileTree.vue
 @@ -9,12 +9,27 @@ const LOCAL_STORAGE_KEY = 'diff_file_tree_visible';
@@ -150,7 +155,7 @@ index cd259186a142b..3ec112d88b883 100644
  }
  </style>
 diff --git a/web_src/js/components/DiffFileTreeItem.vue b/web_src/js/components/DiffFileTreeItem.vue
-index 8e1e1aa5d6d9e..98d8b7fe72cc2 100644
+index 8e1e1aa..98d8b7f 100644
 --- a/web_src/js/components/DiffFileTreeItem.vue
 +++ b/web_src/js/components/DiffFileTreeItem.vue
 @@ -10,11 +10,29 @@ export default {

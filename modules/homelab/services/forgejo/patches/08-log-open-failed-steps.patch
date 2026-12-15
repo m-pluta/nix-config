@@ -1,0 +1,27 @@
+Subject: Open the failed steps of a job when the page loads
+
+The steps open once, so a step that the user closes stays closed. A step that the URL points to is not changed.
+
+---
+diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
+index 71d5be8..558a659 100644
+--- a/web_src/js/components/RepoActionView.vue
++++ b/web_src/js/components/RepoActionView.vue
+@@ -222,6 +222,17 @@ export default {
+     // but with the initializing data being passed in this should end up as a synchronous invocation.  loadJob is
+     // responsible for setting up its refresh interval during this first invocation.
+     await this.loadJob({initialJobData: this.initialJobData, initialArtifactData: this.initialArtifactData});
++    // Open the failed steps, unless the URL points to a step. Done once, so a step the user closes stays closed.
++    if (!window.location.hash) {
++      let openedStep = false;
++      for (const [i, step] of this.currentJob.steps.entries()) {
++        if (step.status === 'failure' && !this.currentJobStepsStates[i].expanded) {
++          this.currentJobStepsStates[i].expanded = true;
++          openedStep = true;
++        }
++      }
++      if (openedStep) await this.loadJob();
++    }
+     document.body.addEventListener('click', this.closeDropdown);
+     document.addEventListener('keydown', this.keydownListener);
+     this.hashChangeListener();

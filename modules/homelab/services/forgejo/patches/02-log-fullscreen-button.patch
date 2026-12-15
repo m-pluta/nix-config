@@ -1,10 +1,15 @@
+Subject: Replace the full screen option of the CI log with a button
+
+The button shows the log in full screen, and the Esc key exits it.
+
+---
 diff --git a/web_src/js/components/RepoActionView.test.js b/web_src/js/components/RepoActionView.test.js
-index e66c7d5..01656c3 100644
+index babd8e5..18164c8 100644
 --- a/web_src/js/components/RepoActionView.test.js
 +++ b/web_src/js/components/RepoActionView.test.js
-@@ -613,3 +613,63 @@ test('view with pre-execution error', async () => {
-   expect(block.exists()).toBe(true);
-   expect(block.text()).toBe('pre-execution error Oops, I dropped it.');
+@@ -702,3 +702,63 @@ test('markup renderer are initialized on changes to the step-summary', async ()
+   await flushPromises();
+   expect(initMarkupContent).toHaveBeenCalledTimes(2);
  });
 +
 +test('full screen button and Escape', async () => {
@@ -67,10 +72,10 @@ index e66c7d5..01656c3 100644
 +  document.body.innerHTML = '';
 +});
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index 9795b0d..3746c38 100644
+index 64c5662..b22427a 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
-@@ -208,12 +208,14 @@ export default {
+@@ -219,12 +219,14 @@ export default {
      // responsible for setting up its refresh interval during this first invocation.
      await this.loadJob({initialJobData: this.initialJobData, initialArtifactData: this.initialArtifactData});
      document.body.addEventListener('click', this.closeDropdown);
@@ -85,7 +90,7 @@ index 9795b0d..3746c38 100644
      window.removeEventListener('hashchange', this.hashChangeListener);
    },
  
-@@ -429,6 +431,14 @@ export default {
+@@ -468,6 +470,14 @@ export default {
          actionBodyEl.append(fullScreenEl);
        }
      },
@@ -100,7 +105,7 @@ index 9795b0d..3746c38 100644
      async hashChangeListener() {
        const selectedLogStep = window.location.hash;
        if (!selectedLogStep) return;
-@@ -570,24 +580,23 @@ export default {
+@@ -622,24 +632,23 @@ export default {
                </div>
              </div>
            </div>

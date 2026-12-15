@@ -10,26 +10,15 @@ let
   serviceLib = import ../lib.nix { inherit lib; };
   hl = config.homelab;
   cfg = hl.services.${service};
-  # The patches in the order they apply. Each patch needs the ones before it. The numbered patches are the changes of
-  # the pull request "Checks" tab and the related changes, from the least likely to conflict with an upstream change to
-  # the most likely.
-  patches = [
-    ./remember-log-time-options.patch
-    ./log-fullscreen-button.patch
-    ./patches/01-diff-file-order.patch
-    ./patches/02-diff-file-tree.patch
-    ./patches/03-rerun-failed-jobs.patch
-    ./patches/04-log-step-copy-button.patch
-    ./patches/05-job-view-template.patch
-    ./patches/06-checks-tab.patch
-    ./patches/07-checks-job-graph.patch
-    ./patches/08-checks-run-header.patch
-    ./patches/09-live-timers.patch
-    ./patches/10-websocket-modules.patch
-    ./patches/11-live-job-log.patch
-    ./patches/12-live-pull-page.patch
-    ./patches/13-edit-pencil-button.patch
-  ];
+  # The patches in the order of their names. Each patch needs the ones before it. The patches that other patches do not
+  # need come first, and the patches for the pull request "Checks" tab and its live updates come last.
+  patches = map (name: ./patches + "/${name}") (
+    lib.attrNames (
+      lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".patch" name) (
+        builtins.readDir ./patches
+      )
+    )
+  );
   # nixpkgs builds the frontend from the unpatched source, so patches to it need their
   # own frontend build swapped into the package's static files.
   frontend = pkgs.buildNpmPackage {

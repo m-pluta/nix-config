@@ -1,5 +1,10 @@
+Subject: Update the pull request page when its state changes
+
+Send an event when a pull request is merged, closed or opened again, and update the merge box of the open page.
+
+---
 diff --git a/models/issues/issue_update.go b/models/issues/issue_update.go
-index 35f69e3a0b85f..47cce692300ba 100644
+index 35f69e3..47cce69 100644
 --- a/models/issues/issue_update.go
 +++ b/models/issues/issue_update.go
 @@ -19,6 +19,7 @@ import (
@@ -30,7 +35,7 @@ index 35f69e3a0b85f..47cce692300ba 100644
  
  // ChangeIssueStatus changes issue status to open or closed.
 diff --git a/modules/actionslive/actionslive.go b/modules/actionslive/actionslive.go
-index 3b4dacb4b29f0..88116090223aa 100644
+index 3b4dacb..8811609 100644
 --- a/modules/actionslive/actionslive.go
 +++ b/modules/actionslive/actionslive.go
 @@ -25,6 +25,8 @@ type Event struct {
@@ -43,7 +48,7 @@ index 3b4dacb4b29f0..88116090223aa 100644
  
  // Subscription receives the events of one repository.
 diff --git a/options/locale/locale_en-US.ini b/options/locale/locale_en-US.ini
-index 2e2e0e6e15137..c012068384a7f 100644
+index 2e2e0e6..c012068 100644
 --- a/options/locale/locale_en-US.ini
 +++ b/options/locale/locale_en-US.ini
 @@ -1741,6 +1741,8 @@ pulls.tab_commits = Commits
@@ -56,7 +61,7 @@ index 2e2e0e6e15137..c012068384a7f 100644
  pulls.checks_cancel = Cancel run
  pulls.checks_rerun_job = Re-run this job
 diff --git a/templates/repo/issue/view_content/pull.tmpl b/templates/repo/issue/view_content/pull.tmpl
-index 5c41f5e0178b5..cd09e35aff767 100644
+index 5c41f5e..cd09e35 100644
 --- a/templates/repo/issue/view_content/pull.tmpl
 +++ b/templates/repo/issue/view_content/pull.tmpl
 @@ -5,7 +5,7 @@
@@ -70,7 +75,7 @@ index 5c41f5e0178b5..cd09e35aff767 100644
  	{{- else if .IsPullWorkInProgress}}grey
 diff --git a/web_src/js/features/repo-pull-live.js b/web_src/js/features/repo-pull-live.js
 new file mode 100644
-index 0000000000000..a1a936311acfe
+index 0000000..a1a9363
 --- /dev/null
 +++ b/web_src/js/features/repo-pull-live.js
 @@ -0,0 +1,111 @@
@@ -186,7 +191,7 @@ index 0000000000000..a1a936311acfe
 +  });
 +}
 diff --git a/web_src/js/index.js b/web_src/js/index.js
-index 6630200e8b145..24b080f981430 100644
+index 6630200..24b080f 100644
 --- a/web_src/js/index.js
 +++ b/web_src/js/index.js
 @@ -76,6 +76,7 @@ import {initCopyContent} from './features/copycontent.js';

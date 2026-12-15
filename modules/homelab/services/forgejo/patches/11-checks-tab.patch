@@ -1,5 +1,10 @@
+Subject: Add a Checks tab with the runs and the job log
+
+Add /pulls/{index}/checks. It lists the runs of the head commit with their jobs, shows the number of jobs on the tab, and shows the log of a job inside the tab.
+
+---
 diff --git a/options/locale/locale_en-US.ini b/options/locale/locale_en-US.ini
-index e898b0cddf8d8..3e509b3fde9ca 100644
+index e898b0c..3e509b3 100644
 --- a/options/locale/locale_en-US.ini
 +++ b/options/locale/locale_en-US.ini
 @@ -1738,6 +1738,9 @@ pulls.create = Create pull request
@@ -14,7 +19,7 @@ index e898b0cddf8d8..3e509b3fde9ca 100644
  pulls.reopen_to_merge = Please reopen this pull request to perform a merge.
 diff --git a/routers/web/repo/actions/checks.go b/routers/web/repo/actions/checks.go
 new file mode 100644
-index 0000000000000..e1f6d275371a8
+index 0000000..e1f6d27
 --- /dev/null
 +++ b/routers/web/repo/actions/checks.go
 @@ -0,0 +1,169 @@
@@ -188,7 +193,7 @@ index 0000000000000..e1f6d275371a8
 +	ctx.HTML(http.StatusOK, tplPullChecks)
 +}
 diff --git a/routers/web/repo/pull.go b/routers/web/repo/pull.go
-index 1a3e726bfd757..08d56d0396f7a 100644
+index 1a3e726..08d56d0 100644
 --- a/routers/web/repo/pull.go
 +++ b/routers/web/repo/pull.go
 @@ -516,6 +516,7 @@ func PrepareMergedViewPullInfo(ctx *context.Context, issue *issues_model.Issue)
@@ -289,7 +294,7 @@ index 1a3e726bfd757..08d56d0396f7a 100644
  	ctx.Data["PageIsPullList"] = true
  	ctx.Data["PageIsPullCommits"] = true
 diff --git a/routers/web/web.go b/routers/web/web.go
-index 841adf28d2258..cef40eecb64f2 100644
+index 841adf2..cef40ee 100644
 --- a/routers/web/web.go
 +++ b/routers/web/web.go
 @@ -1758,6 +1758,7 @@ func registerRoutes(m *web.Route) {
@@ -301,7 +306,7 @@ index 841adf28d2258..cef40eecb64f2 100644
  				m.Get("", context.RepoRef(), repo.SetEditorconfigIfExists, repo.SetDiffViewStyle, repo.SetWhitespaceBehavior, repo.SetShowOutdatedComments, repo.ViewPullFilesForAllCommitsOfPr)
  				m.Get("/{sha:[a-f0-9]{4,64}}", context.RepoRef(), repo.SetEditorconfigIfExists, repo.SetDiffViewStyle, repo.SetWhitespaceBehavior, repo.SetShowOutdatedComments, repo.ViewPullFilesStartingFromCommit)
 diff --git a/templates/repo/actions/view_component.tmpl b/templates/repo/actions/view_component.tmpl
-index 20da16a81a7cb..9ceb1a7c6ca68 100644
+index 20da16a..9ceb1a7 100644
 --- a/templates/repo/actions/view_component.tmpl
 +++ b/templates/repo/actions/view_component.tmpl
 @@ -1,4 +1,6 @@
@@ -313,7 +318,7 @@ index 20da16a81a7cb..9ceb1a7c6ca68 100644
  	data-job-index="{{.JobIndex}}"
 diff --git a/templates/repo/pulls/checks.tmpl b/templates/repo/pulls/checks.tmpl
 new file mode 100644
-index 0000000000000..67b7ead74dac3
+index 0000000..67b7ead
 --- /dev/null
 +++ b/templates/repo/pulls/checks.tmpl
 @@ -0,0 +1,51 @@
@@ -369,7 +374,7 @@ index 0000000000000..67b7ead74dac3
 +</div>
 +{{template "base/footer" .}}
 diff --git a/templates/repo/pulls/tab_menu.tmpl b/templates/repo/pulls/tab_menu.tmpl
-index d5a8d6ed21a6b..719739113a939 100644
+index d5a8d6e..7197391 100644
 --- a/templates/repo/pulls/tab_menu.tmpl
 +++ b/templates/repo/pulls/tab_menu.tmpl
 @@ -10,6 +10,13 @@
@@ -387,7 +392,7 @@ index d5a8d6ed21a6b..719739113a939 100644
  			{{svg "octicon-diff"}}
  			{{ctx.Locale.Tr "repo.pulls.tab_files"}}
 diff --git a/web_src/css/actions.css b/web_src/css/actions.css
-index b8402f87b2249..1649908825d8d 100644
+index b8402f8..1649908 100644
 --- a/web_src/css/actions.css
 +++ b/web_src/css/actions.css
 @@ -199,3 +199,95 @@
@@ -487,7 +492,7 @@ index b8402f87b2249..1649908825d8d 100644
 +  }
 +}
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index d07186cce6c03..84b1ec296db69 100644
+index d07186c..84b1ec2 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
 @@ -55,6 +55,16 @@ export default {
@@ -578,7 +583,7 @@ index d07186cce6c03..84b1ec296db69 100644
                </span>
              </a>
 diff --git a/web_src/js/features/repo-action-view.ts b/web_src/js/features/repo-action-view.ts
-index 0174abef3ad8b..30bbaf322d86a 100644
+index 0174abe..30bbaf3 100644
 --- a/web_src/js/features/repo-action-view.ts
 +++ b/web_src/js/features/repo-action-view.ts
 @@ -25,6 +25,8 @@ export async function initRepositoryActionView() {

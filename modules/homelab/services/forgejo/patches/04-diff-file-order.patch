@@ -1,5 +1,10 @@
+Subject: Order the files of a diff like the file tree
+
+The file tree lists folders first, but the diff listed the files in the order of the path. Both now use one comparison, so a file is in the same place in the tree and in the diff.
+
+---
 diff --git a/services/gitdiff/gitdiff.go b/services/gitdiff/gitdiff.go
-index 990129203b7f7..1a3529b8c8c57 100644
+index 9901292..1a3529b 100644
 --- a/services/gitdiff/gitdiff.go
 +++ b/services/gitdiff/gitdiff.go
 @@ -15,6 +15,7 @@ import (
@@ -77,7 +82,7 @@ index 990129203b7f7..1a3529b8c8c57 100644
  	return diff, afterCommit, nil
  }
 diff --git a/services/gitdiff/gitdiff_test.go b/services/gitdiff/gitdiff_test.go
-index 05a1c5950b570..3ec83f6949c01 100644
+index 05a1c59..3ec83f6 100644
 --- a/services/gitdiff/gitdiff_test.go
 +++ b/services/gitdiff/gitdiff_test.go
 @@ -5,6 +5,7 @@

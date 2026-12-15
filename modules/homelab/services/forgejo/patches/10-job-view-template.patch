@@ -1,5 +1,10 @@
+Subject: Move the job view to a template that other pages use
+
+Move the markup of the job view from view.tmpl to view_component.tmpl, and the data for it to prepareJobView. The behaviour does not change.
+
+---
 diff --git a/routers/web/repo/actions/view.go b/routers/web/repo/actions/view.go
-index b950fd759bfd0..32b193936d9f0 100644
+index b950fd7..32b1939 100644
 --- a/routers/web/repo/actions/view.go
 +++ b/routers/web/repo/actions/view.go
 @@ -60,9 +60,17 @@ func View(ctx *app_context.Context) {
@@ -55,7 +60,7 @@ index b950fd759bfd0..32b193936d9f0 100644
  
  func ViewLatest(ctx *app_context.Context) {
 diff --git a/templates/repo/actions/view.tmpl b/templates/repo/actions/view.tmpl
-index b04f11e3e8921..f903096082294 100644
+index b04f11e..f903096 100644
 --- a/templates/repo/actions/view.tmpl
 +++ b/templates/repo/actions/view.tmpl
 @@ -2,46 +2,7 @@
@@ -108,7 +113,7 @@ index b04f11e3e8921..f903096082294 100644
  {{template "base/footer" .}}
 diff --git a/templates/repo/actions/view_component.tmpl b/templates/repo/actions/view_component.tmpl
 new file mode 100644
-index 0000000000000..20da16a81a7cb
+index 0000000..20da16a
 --- /dev/null
 +++ b/templates/repo/actions/view_component.tmpl
 @@ -0,0 +1,40 @@

@@ -1,5 +1,10 @@
+Subject: Add a button that copies the log of a step
+
+The button shows on hover, to the left of the time. It opens a closed step to load its log, and closes the step again.
+
+---
 diff --git a/web_src/js/components/ActionJobStep.vue b/web_src/js/components/ActionJobStep.vue
-index 3d48a9c33ef5b..3d98417495e94 100644
+index 3d48a9c..3d98417 100644
 --- a/web_src/js/components/ActionJobStep.vue
 +++ b/web_src/js/components/ActionJobStep.vue
 @@ -9,6 +9,13 @@ import ActionRunStatus from './ActionRunStatus.vue';
@@ -119,46 +124,3 @@ index 3d48a9c33ef5b..3d98417495e94 100644
  .job-step-summary .step-summary-duration {
    margin-inline-start: 16px;
  }
-diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index 71d5be863cbf2..d07186cce6c03 100644
---- a/web_src/js/components/RepoActionView.vue
-+++ b/web_src/js/components/RepoActionView.vue
-@@ -222,6 +222,17 @@ export default {
-     // but with the initializing data being passed in this should end up as a synchronous invocation.  loadJob is
-     // responsible for setting up its refresh interval during this first invocation.
-     await this.loadJob({initialJobData: this.initialJobData, initialArtifactData: this.initialArtifactData});
-+    // Open the failed steps, unless the URL points to a step. Done once, so a step the user closes stays closed.
-+    if (!window.location.hash) {
-+      let openedStep = false;
-+      for (const [i, step] of this.currentJob.steps.entries()) {
-+        if (step.status === 'failure' && !this.currentJobStepsStates[i].expanded) {
-+          this.currentJobStepsStates[i].expanded = true;
-+          openedStep = true;
-+        }
-+      }
-+      if (openedStep) await this.loadJob();
-+    }
-     document.body.addEventListener('click', this.closeDropdown);
-     document.addEventListener('keydown', this.keydownListener);
-     this.hashChangeListener();
-@@ -820,7 +831,19 @@ export default {
- 
- .job-brief-item .job-brief-rerun {
-   cursor: pointer;
--  transition: transform 0.2s;
-+  transition: transform 0.2s, opacity 0.15s;
-+  opacity: 0;
-+}
-+
-+.job-brief-item:hover .job-brief-rerun,
-+.job-brief-item:focus-within .job-brief-rerun {
-+  opacity: 1;
-+}
-+
-+@media (hover: none) {
-+  .job-brief-item .job-brief-rerun {
-+    opacity: 1;
-+  }
- }
- 
- .job-brief-item .job-brief-rerun:hover {

@@ -1,5 +1,10 @@
+Subject: Add the header of a run with its buttons on the Checks tab
+
+Show the title, the description, the branch and the workflow of a run, with the buttons Cancel, Re-run failed jobs and Re-run all jobs. The headers of a run and of a job use the same style.
+
+---
 diff --git a/options/locale/locale_en-US.ini b/options/locale/locale_en-US.ini
-index 3e509b3fde9ca..2e2e0e6e15137 100644
+index 3e509b3..2e2e0e6 100644
 --- a/options/locale/locale_en-US.ini
 +++ b/options/locale/locale_en-US.ini
 @@ -1740,8 +1740,10 @@ pulls.tab_conversation = Conversation
@@ -15,7 +20,7 @@ index 3e509b3fde9ca..2e2e0e6e15137 100644
  pulls.reopen_to_merge = Please reopen this pull request to perform a merge.
  pulls.cant_reopen_deleted_branch = This pull request cannot be reopened because the branch was deleted.
 diff --git a/routers/web/repo/actions/checks.go b/routers/web/repo/actions/checks.go
-index 74981ff5f20c8..960b6c9d9d5d5 100644
+index 74981ff..960b6c9 100644
 --- a/routers/web/repo/actions/checks.go
 +++ b/routers/web/repo/actions/checks.go
 @@ -5,15 +5,17 @@ package actions
@@ -139,7 +144,7 @@ index 74981ff5f20c8..960b6c9d9d5d5 100644
  
  		if run.Index == wantRun {
 diff --git a/routers/web/repo/actions/view.go b/routers/web/repo/actions/view.go
-index 32b193936d9f0..728610a2a54c3 100644
+index 32b1939..728610a 100644
 --- a/routers/web/repo/actions/view.go
 +++ b/routers/web/repo/actions/view.go
 @@ -277,32 +277,55 @@ func ViewPost(ctx *app_context.Context) {
@@ -231,7 +236,7 @@ index 32b193936d9f0..728610a2a54c3 100644
  	resp.State.Run.Commit = ViewCommit{
  		LocaleWorkflow: ctx.Locale.TrString("actions.runs.workflow"),
 diff --git a/templates/repo/pulls/checks.tmpl b/templates/repo/pulls/checks.tmpl
-index c70c79451f347..fc6232e0a4bed 100644
+index c70c794..fc6232e 100644
 --- a/templates/repo/pulls/checks.tmpl
 +++ b/templates/repo/pulls/checks.tmpl
 @@ -33,9 +33,26 @@
@@ -264,7 +269,7 @@ index c70c79451f347..fc6232e0a4bed 100644
  						</div>
  						<div class="pull-checks-graph-scroll">
 diff --git a/web_src/css/actions.css b/web_src/css/actions.css
-index efae8aab684d9..07466dcb05546 100644
+index efae8aa..07466dc 100644
 --- a/web_src/css/actions.css
 +++ b/web_src/css/actions.css
 @@ -281,6 +281,89 @@
@@ -358,7 +363,7 @@ index efae8aab684d9..07466dcb05546 100644
    overflow-x: auto;
    padding: 28px;
 diff --git a/web_src/js/features/repo-pull-checks.js b/web_src/js/features/repo-pull-checks.js
-index 11225002ac4d0..9e9d25c99241c 100644
+index 1122500..9e9d25c 100644
 --- a/web_src/js/features/repo-pull-checks.js
 +++ b/web_src/js/features/repo-pull-checks.js
 @@ -1,3 +1,5 @@

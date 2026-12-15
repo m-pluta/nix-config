@@ -1,6 +1,13 @@
+Subject: Remember the timestamp and seconds options of the CI log
+
+Forgejo keeps both options in page state only, so they reset on every page load. Read them from localStorage and save them when the user changes them.
+
+---
+diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
+index 76e4b49..64c5662 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
-@@ -72,8 +72,8 @@
+@@ -75,8 +75,8 @@ export default {
        menuVisible: undefined,
        isFullScreen: false,
        timeVisible: {
@@ -11,7 +18,7 @@
        },
  
        // provided by backend
-@@ -406,7 +406,9 @@
+@@ -445,7 +445,9 @@ export default {
      },
  
      toggleTimeDisplay(type) {
