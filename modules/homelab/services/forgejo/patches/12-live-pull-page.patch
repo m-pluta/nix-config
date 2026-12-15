@@ -1,0 +1,207 @@
+diff --git a/models/issues/issue_update.go b/models/issues/issue_update.go
+index 35f69e3a0b85f..47cce692300ba 100644
+--- a/models/issues/issue_update.go
++++ b/models/issues/issue_update.go
+@@ -19,6 +19,7 @@ import (
+ 	system_model "forgejo.org/models/system"
+ 	"forgejo.org/models/unit"
+ 	user_model "forgejo.org/models/user"
++	"forgejo.org/modules/actionslive"
+ 	"forgejo.org/modules/git"
+ 	"forgejo.org/modules/references"
+ 	api "forgejo.org/modules/structs"
+@@ -128,12 +129,17 @@ func doChangeIssueStatus(ctx context.Context, issue *Issue, doer *user_model.Use
+ 		cmtType = CommentTypeMergePull
+ 	}
+ 
+-	return CreateComment(ctx, &CreateCommentOptions{
++	comment, err := CreateComment(ctx, &CreateCommentOptions{
+ 		Type:  cmtType,
+ 		Doer:  doer,
+ 		Repo:  issue.Repo,
+ 		Issue: issue,
+ 	})
++	if err == nil && issue.IsPull {
++		// Merging a pull request also comes here. The open pages of the pull request update.
++		actionslive.Publish(issue.RepoID, actionslive.Event{Pull: issue.Index})
++	}
++	return comment, err
+ }
+ 
+ // ChangeIssueStatus changes issue status to open or closed.
+diff --git a/modules/actionslive/actionslive.go b/modules/actionslive/actionslive.go
+index 3b4dacb4b29f0..88116090223aa 100644
+--- a/modules/actionslive/actionslive.go
++++ b/modules/actionslive/actionslive.go
+@@ -25,6 +25,8 @@ type Event struct {
+ 	RunID int64 `json:"run,omitempty"`
+ 	JobID int64 `json:"job,omitempty"`
+ 	Log   bool  `json:"log,omitempty"`
++	// The index of a pull request that was merged, closed or opened again
++	Pull int64 `json:"pull,omitempty"`
+ }
+ 
+ // Subscription receives the events of one repository.
+diff --git a/options/locale/locale_en-US.ini b/options/locale/locale_en-US.ini
+index 2e2e0e6e15137..c012068384a7f 100644
+--- a/options/locale/locale_en-US.ini
++++ b/options/locale/locale_en-US.ini
+@@ -1741,6 +1741,8 @@ pulls.tab_commits = Commits
+ pulls.tab_checks = Checks
+ pulls.no_checks = No checks ran on the latest commit of this pull request.
+ pulls.checks_rerun_all = Re-run all jobs
++pulls.live_changed = This pull request changed.
++pulls.live_reload = Reload the page
+ pulls.checks_rerun_failed = Re-run failed jobs
+ pulls.checks_cancel = Cancel run
+ pulls.checks_rerun_job = Re-run this job
+diff --git a/templates/repo/issue/view_content/pull.tmpl b/templates/repo/issue/view_content/pull.tmpl
+index 5c41f5e0178b5..cd09e35aff767 100644
+--- a/templates/repo/issue/view_content/pull.tmpl
++++ b/templates/repo/issue/view_content/pull.tmpl
+@@ -5,7 +5,7 @@
+ {{$hasUnsignedMergeStyle := or $fastForwardStyleAllowed $manualMergeStyleAllowed}}
+ {{$signingBlocksAllMergeStyles := and .AllowMerge .RequireSigned (not .WillSign) (not $hasUnsignedMergeStyle)}}
+ {{if or (not .Issue.PullRequest.HasMerged) .IsPullBranchDeletable .SomePullRequestRunsNeedApproval}}
+-<div class="timeline-item comment merge box">
++<div class="timeline-item comment merge box" data-live-changed="{{ctx.Locale.Tr "repo.pulls.live_changed"}}" data-live-reload="{{ctx.Locale.Tr "repo.pulls.live_reload"}}">
+ 	<div class="timeline-avatar text {{if .Issue.PullRequest.HasMerged}}purple
+ 	{{- else if .Issue.IsClosed}}grey
+ 	{{- else if .IsPullWorkInProgress}}grey
+diff --git a/web_src/js/features/repo-pull-live.js b/web_src/js/features/repo-pull-live.js
+new file mode 100644
+index 0000000000000..a1a936311acfe
+--- /dev/null
++++ b/web_src/js/features/repo-pull-live.js
+@@ -0,0 +1,111 @@
++import {GET} from '../modules/fetch.js';
++import {watchActions} from '../modules/actions-live.js';
++import {initRepoPullRequestCommitStatus} from './repo-issue-pr-status.js';
++
++// The shortest time between two fetches of the page, in milliseconds
++const MIN_REFRESH_INTERVAL = 2000;
++
++// Tells if the user has something on the page that a reload would lose: text in a comment box, a form that
++// changed, or a field of the merge form in use.
++function hasUnsavedInput() {
++  if (document.querySelector('form.dirty')) return true;
++  for (const textarea of document.querySelectorAll('textarea')) {
++    if (textarea.value.trim() !== '') return true;
++  }
++  return Boolean(document.activeElement?.closest?.('.merge-section'));
++}
++
++// What the merge box says about the state of the pull request: its colour and its text, without the list of the
++// checks, which has its own update. The merge form has its own state, its script has data that is only for the form,
++// and the times that the page changes by itself differ from the times of the server. All of them are left out.
++function mergeBoxSignature(box) {
++  const copy = box.cloneNode(true);
++  for (const el of copy.querySelectorAll('script, #pull-request-merge-form, relative-time, .commit-status-panel')) el.remove();
++  const color = box.querySelector('.timeline-avatar')?.className ?? '';
++  return `${color}|${copy.textContent.replace(/\s+/g, ' ').trim()}`;
++}
++
++// Replaces the list of the checks, and keeps it closed when the user closed it
++function replaceStatusList(box, next) {
++  const current = box.querySelector('.content > .ui.attached.segment.fitted');
++  if (!current || !next) return;
++  const wasHidden = Boolean(current.querySelector('.commit-status-list')?.style.maxHeight);
++  current.replaceWith(next);
++  initRepoPullRequestCommitStatus();
++  if (wasHidden) next.querySelector('.commit-status-hide-checks')?.click();
++}
++
++function showReloadBanner(box) {
++  if (document.querySelector('.pull-live-banner')) return;
++  const banner = document.createElement('div');
++  banner.className = 'ui info message pull-live-banner';
++  banner.append(`${box.getAttribute('data-live-changed')} `);
++  const link = document.createElement('a');
++  link.href = window.location.href;
++  link.textContent = box.getAttribute('data-live-reload');
++  banner.append(link);
++  box.before(banner);
++}
++
++// Updates the merge box of a pull request when its checks change. A list of checks is replaced at once. When the
++// state of the pull request changed, for example when it was merged or when a check that it needs passed, the page is
++// loaded again, or it tells the user to do so if the user has unsaved input on it.
++export function initRepoPullLive() {
++  const box = document.querySelector('.timeline-item.comment.merge.box');
++  if (!box) return;
++  const actionsURL = `${window.location.pathname.replace(/\/pulls\/\d+.*$/, '')}/actions`;
++  let loading = false;
++  let again = false;
++  let timer = null;
++  let lastStart = 0;
++
++  const refresh = async () => {
++    if (loading) {
++      again = true;
++      return;
++    }
++    loading = true;
++    lastStart = Date.now();
++    try {
++      do {
++        again = false;
++        const response = await GET(window.location.href);
++        if (!response.ok) break;
++        const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
++        const newBox = doc.querySelector('.timeline-item.comment.merge.box');
++        const stateChanged = !newBox ||
++          mergeBoxSignature(newBox) !== mergeBoxSignature(box) ||
++          doc.querySelector('.issue-state-label')?.textContent.trim() !== document.querySelector('.issue-state-label')?.textContent.trim();
++        if (stateChanged) {
++          if (hasUnsavedInput()) {
++            showReloadBanner(box);
++          } else {
++            window.location.reload();
++          }
++          break;
++        }
++        // Only the list of the checks changed
++        const current = box.querySelector('.content > .ui.attached.segment.fitted');
++        const next = newBox.querySelector('.content > .ui.attached.segment.fitted');
++        if (current && next && current.innerHTML !== next.innerHTML) replaceStatusList(box, next);
++      } while (again);
++    } catch (error) {
++      console.error('cannot refresh the pull request', error);
++    } finally {
++      loading = false;
++    }
++  };
++
++  const schedule = () => {
++    if (timer) return;
++    timer = setTimeout(() => {
++      timer = null;
++      void refresh();
++    }, Math.max(0, lastStart + MIN_REFRESH_INTERVAL - Date.now()));
++  };
++  watchActions(actionsURL, (events) => {
++    // New lines in a log do not change this page
++    if (events?.every((event) => event.log)) return;
++    schedule();
++  });
++}
+diff --git a/web_src/js/index.js b/web_src/js/index.js
+index 6630200e8b145..24b080f981430 100644
+--- a/web_src/js/index.js
++++ b/web_src/js/index.js
+@@ -76,6 +76,7 @@ import {initCopyContent} from './features/copycontent.js';
+ import {initCaptcha} from './features/captcha.js';
+ import {initRepositoryActionView} from './features/repo-action-view.ts';
+ import {initRepoPullChecks} from './features/repo-pull-checks.js';
++import {initRepoPullLive} from './features/repo-pull-live.js';
+ import {initGlobalTooltips} from './modules/tippy.js';
+ import {initDropdowns} from './modules/dropdown.ts';
+ import {initGiteaFomantic} from './modules/fomantic.js';
+@@ -181,6 +182,7 @@ onDomReady(() => {
+   initRepository();
+   initRepositoryActionView();
+   initRepoPullChecks();
++  initRepoPullLive();
+   initRepositorySearch();
+   initRepoContributors();
+   initRepoCodeFrequency();

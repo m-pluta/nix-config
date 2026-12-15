@@ -1,0 +1,255 @@
+diff --git a/options/locale/locale_en-US.ini b/options/locale/locale_en-US.ini
+index 7c95f79454313..2643adf007685 100644
+--- a/options/locale/locale_en-US.ini
++++ b/options/locale/locale_en-US.ini
+@@ -2486,6 +2486,8 @@ diff.image.swipe = Swipe
+ diff.image.overlay = Overlay
+ diff.show_file_tree = Show file tree
+ diff.hide_file_tree = Hide file tree
++diff.filter_files = Filter changed files
++diff.filter_no_match = No matching files
+ 
+ release.releases = Releases
+ release.detail = Release details
+diff --git a/templates/repo/diff/box.tmpl b/templates/repo/diff/box.tmpl
+index 48e03a9b6f076..45a204ef40242 100644
+--- a/templates/repo/diff/box.tmpl
++++ b/templates/repo/diff/box.tmpl
+@@ -87,7 +87,7 @@
+ 	{{end}}
+ 	<div id="diff-container">
+ 		{{if $showFileTree}}
+-			<div id="diff-file-tree" class="tw-hidden not-mobile"></div>
++			<div id="diff-file-tree" class="tw-hidden not-mobile" data-filter-placeholder="{{ctx.Locale.Tr "repo.diff.filter_files"}}" data-no-match-text="{{ctx.Locale.Tr "repo.diff.filter_no_match"}}"></div>
+ 			<script>
+ 				if (diffTreeVisible) document.getElementById('diff-file-tree').classList.remove('tw-hidden');
+ 			</script>
+diff --git a/web_src/css/repo.css b/web_src/css/repo.css
+index b76f11ac3e03e..bb418e0cfa97e 100644
+--- a/web_src/css/repo.css
++++ b/web_src/css/repo.css
+@@ -2389,8 +2389,8 @@ tbody.commit-list {
+   line-height: inherit;
+   position: sticky;
+   padding-top: 0;
+-  top: 47px;
+-  max-height: calc(100vh - 47px);
++  top: 44px; /* the same as the sticky header of a file, see .diff-file-header.sticky-2nd-row */
++  max-height: calc(100vh - 44px);
+   height: 100%;
+   overflow-block: auto;
+ }
+diff --git a/web_src/js/components/DiffFileTree.vue b/web_src/js/components/DiffFileTree.vue
+index cd259186a142b..3ec112d88b883 100644
+--- a/web_src/js/components/DiffFileTree.vue
++++ b/web_src/js/components/DiffFileTree.vue
+@@ -9,12 +9,27 @@ const LOCAL_STORAGE_KEY = 'diff_file_tree_visible';
+ export default {
+   components: {DiffFileTreeItem},
+   data: () => {
+-    return {store: diffTreeStore()};
++    const mount = document.getElementById('diff-file-tree');
++    return {
++      store: diffTreeStore(),
++      filter: '',
++      // The filter box is as high as the header of a file, so that the two line up
++      headerHeight: document.querySelector('.diff-file-header')?.offsetHeight || 0,
++      placeholder: mount?.getAttribute('data-filter-placeholder') ?? '',
++      noMatchText: mount?.getAttribute('data-no-match-text') ?? '',
++    };
+   },
+   computed: {
++    // The filter text, in small letters. The tree shows only the files with this text in their path.
++    filterText() {
++      return this.filter.trim().toLowerCase();
++    },
+     fileTree() {
+       const result = [];
+-      for (const file of this.store.files) {
++      const files = this.filterText ?
++        this.store.files.filter((file) => file.Name.toLowerCase().includes(this.filterText)) :
++        this.store.files;
++      for (const file of files) {
+         // Split file into directories
+         const splits = file.Name.split('/');
+         let index = 0;
+@@ -57,6 +72,16 @@ export default {
+           parent = newParent;
+         }
+       }
++      // Folders go before files, and each group is in alphabetical order
++      const sortEntries = (entries) => {
++        entries.sort((a, b) => {
++          if (a.isFile !== b.isFile) return a.isFile ? 1 : -1;
++          // The same order as the file boxes of the diff, which the server sorts by the bytes of the names
++          return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
++        });
++        for (const entry of entries) sortEntries(entry.children);
++      };
++      sortEntries(result);
+       const mergeChildIfOnlyOneDir = (entries) => {
+         for (const entry of entries) {
+           if (entry.children) {
+@@ -122,16 +147,53 @@ export default {
+ };
+ </script>
+ <template>
+-  <div v-if="store.fileTreeIsVisible" class="diff-file-tree-items">
+-    <!-- only render the tree if we're visible. in many cases this is something that doesn't change very often -->
+-    <DiffFileTreeItem v-for="item in fileTree" :key="item.name" :item="item"/>
++  <!-- only render the tree if we're visible. in many cases this is something that doesn't change very often -->
++  <div v-if="store.fileTreeIsVisible" class="diff-file-tree-panel" :style="headerHeight ? {'--diff-file-header-height': `${headerHeight}px`} : null">
++    <input
++      v-model="filter" type="search" class="diff-file-tree-filter" autocomplete="off" spellcheck="false"
++      :placeholder="placeholder" :aria-label="placeholder" @keydown.esc="filter = ''"
++    >
++    <div class="diff-file-tree-items">
++      <DiffFileTreeItem v-for="item in fileTree" :key="item.name" :item="item" :force-open="filterText !== ''"/>
++      <div v-if="fileTree.length === 0" class="diff-file-tree-empty">{{ noMatchText }}</div>
++    </div>
+   </div>
+ </template>
+ <style scoped>
++.diff-file-tree-panel {
++  margin-inline-end: .5rem;
++}
++
++.diff-file-tree-filter {
++  position: sticky;
++  top: 0;
++  z-index: 1;
++  box-sizing: border-box;
++  width: 100%;
++  height: var(--diff-file-header-height, 40px);
++  /* A file box has a border of 1px around its header, so the box starts 1px higher than its header */
++  margin: 1px 0 8px;
++  padding: 0 10px;
++  font-size: 14px;
++  color: var(--color-input-text);
++  background: var(--color-input-background);
++  border: 1px solid var(--color-input-border);
++  border-radius: var(--border-radius);
++}
++
++.diff-file-tree-filter:focus {
++  border-color: var(--color-primary);
++  outline: none;
++}
++
+ .diff-file-tree-items {
+   display: flex;
+   flex-direction: column;
+-  gap: 1px;
+-  margin-inline-end: .5rem;
++  gap: 2px;
++}
++
++.diff-file-tree-empty {
++  padding: 8px;
++  color: var(--color-text-light-2);
+ }
+ </style>
+diff --git a/web_src/js/components/DiffFileTreeItem.vue b/web_src/js/components/DiffFileTreeItem.vue
+index 8e1e1aa5d6d9e..98d8b7fe72cc2 100644
+--- a/web_src/js/components/DiffFileTreeItem.vue
++++ b/web_src/js/components/DiffFileTreeItem.vue
+@@ -10,11 +10,29 @@ export default {
+       type: Object,
+       required: true,
+     },
++    // Show the content of every folder, also the folders that the user closed. Used when the tree is filtered.
++    forceOpen: {
++      type: Boolean,
++      default: false,
++    },
+   },
+   data: () => ({
+     store: diffTreeStore(),
+     collapsed: false,
+   }),
++  computed: {
++    isCollapsed() {
++      return this.collapsed && !this.forceOpen;
++    },
++    // A folder is viewed when it has files and the user viewed all of them
++    allViewed() {
++      const viewed = (entry) => {
++        if (entry.isFile) return Boolean(entry.file.IsViewed);
++        return entry.children.length > 0 && entry.children.every(viewed);
++      };
++      return viewed(this.item);
++    },
++  },
+   methods: {
+     getIconForDiffType(pType) {
+       const diffTypes = {
+@@ -51,51 +69,60 @@ export default {
+     <span class="gt-ellipsis tw-flex-1">{{ item.name }}</span>
+     <SvgIcon :name="getIconForDiffType(item.file.Type).name" :class="getIconForDiffType(item.file.Type).classes"/>
+   </a>
+-  <div v-else class="item-directory" :title="item.name" @click.stop="collapsed = !collapsed">
++  <div v-else class="item-directory" :class="{'viewed': allViewed}" :title="item.name" @click.stop="collapsed = !collapsed">
+     <!-- directory -->
+-    <SvgIcon :name="collapsed ? 'octicon-chevron-right' : 'octicon-chevron-down'"/>
++    <SvgIcon :name="isCollapsed ? 'octicon-chevron-right' : 'octicon-chevron-down'"/>
+     <SvgIcon class="text primary" name="octicon-file-directory-fill"/>
+     <span class="gt-ellipsis">{{ item.name }}</span>
+   </div>
+ 
+-  <div v-if="item.children?.length" v-show="!collapsed" class="sub-items">
+-    <DiffFileTreeItem v-for="childItem in item.children" :key="childItem.name" :item="childItem"/>
++  <div v-if="item.children?.length" v-show="!isCollapsed" class="sub-items">
++    <DiffFileTreeItem v-for="childItem in item.children" :key="childItem.name" :item="childItem" :force-open="forceOpen"/>
+   </div>
+ </template>
+ <style scoped>
+ a, a:hover {
+   text-decoration: none;
+   color: var(--color-text);
+ }
+ 
+ .sub-items {
+   display: flex;
+   flex-direction: column;
+-  gap: 1px;
++  gap: 2px;
+   margin-inline-start: 13px;
+   border-inline-start: 1px solid var(--color-secondary);
+ }
+ 
+ .sub-items .item-file {
+   padding-inline-start: 18px;
+ }
+ 
+ .item-file.selected {
+   color: var(--color-text);
+   background: var(--color-active);
+   border-radius: 4px;
+ }
+ 
+-.item-file.viewed {
+-  color: var(--color-text-light-3);
++/* Viewed files, and folders with only viewed files, are dimmed. The pointer or the selection shows them in full. */
++.item-file.viewed,
++.item-directory.viewed {
++  opacity: 0.5;
++}
++
++.item-file.viewed:hover,
++.item-file.viewed.selected,
++.item-directory.viewed:hover {
++  opacity: 1;
+ }
+ 
+ .item-file,
+ .item-directory {
+   display: flex;
+   align-items: center;
+-  gap: 0.25em;
+-  padding: 3px 6px;
++  gap: 0.35em;
++  padding: 5px 8px;
++  font-size: 15px;
+ }
+ 
+ .item-file:hover,

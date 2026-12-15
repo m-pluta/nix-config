@@ -1,0 +1,154 @@
+diff --git a/routers/web/repo/actions/view.go b/routers/web/repo/actions/view.go
+index b950fd759bfd0..32b193936d9f0 100644
+--- a/routers/web/repo/actions/view.go
++++ b/routers/web/repo/actions/view.go
+@@ -60,9 +60,17 @@ func View(ctx *app_context.Context) {
+ 	// which uses 1-based numbering... would be confusing as "Index" if it later can't be used to index an slice/array.
+ 	attemptNumber := ctx.ParamsInt64("attempt")
+ 
++	if !prepareJobView(ctx, runIndex, jobIndex, attemptNumber) {
++		return
++	}
++	ctx.HTML(http.StatusOK, tplViewActions)
++}
++
++// prepareJobView sets the data for the "repo/actions/view_component" template.
++func prepareJobView(ctx *app_context.Context, runIndex, jobIndex, attemptNumber int64) bool {
+ 	job, _ := getRunJobs(ctx, runIndex, jobIndex)
+ 	if ctx.Written() {
+-		return
++		return false
+ 	}
+ 
+ 	workflowDefinitionCommitSHA := job.Run.CommitSHA
+@@ -87,27 +95,27 @@ func View(ctx *app_context.Context) {
+ 
+ 	viewResponse := getViewResponse(ctx, &ViewRequest{}, runIndex, jobIndex, attemptNumber)
+ 	if ctx.Written() {
+-		return
++		return false
+ 	}
+ 	artifactsViewResponse := getArtifactsViewResponse(ctx, runIndex)
+ 	if ctx.Written() {
+-		return
++		return false
+ 	}
+ 
+ 	var buf1, buf2 strings.Builder
+ 	if err := json.NewEncoder(&buf1).Encode(viewResponse); err != nil {
+ 		ctx.ServerError("EncodingError", err)
+-		return
++		return false
+ 	}
+ 	ctx.Data["InitialData"] = buf1.String()
+ 
+ 	if err := json.NewEncoder(&buf2).Encode(artifactsViewResponse); err != nil {
+ 		ctx.ServerError("EncodingError", err)
+-		return
++		return false
+ 	}
+ 	ctx.Data["InitialArtifactsData"] = buf2.String()
+ 
+-	ctx.HTML(http.StatusOK, tplViewActions)
++	return true
+ }
+ 
+ func ViewLatest(ctx *app_context.Context) {
+diff --git a/templates/repo/actions/view.tmpl b/templates/repo/actions/view.tmpl
+index b04f11e3e8921..f903096082294 100644
+--- a/templates/repo/actions/view.tmpl
++++ b/templates/repo/actions/view.tmpl
+@@ -2,46 +2,7 @@
+ 
+ <div class="page-content repository">
+ 	{{template "repo/header" .}}
+-	<div id="repo-action-view"
+-		data-run-index="{{.RunIndex}}"
+-		data-run-id="{{.RunID}}"
+-		data-job-index="{{.JobIndex}}"
+-		data-attempt-number="{{.AttemptNumber}}"
+-		data-actions-url="{{.ActionsURL}}"
+-		data-workflow-name="{{.WorkflowName}}"
+-		data-workflow-url="{{.WorkflowURL}}"
+-		data-workflow-source-url="{{.WorkflowSourceURL}}"
+-		data-initial-post-response="{{.InitialData}}"
+-		data-initial-artifacts-response="{{.InitialArtifactsData}}"
+-		data-locale-approve="{{ctx.Locale.Tr "repo.pulls.poster_manage_approval"}}"
+-		data-locale-cancel="{{ctx.Locale.Tr "cancel"}}"
+-		data-locale-rerun="{{ctx.Locale.Tr "rerun"}}"
+-		data-locale-rerun-all="{{ctx.Locale.Tr "rerun_all"}}"
+-		data-locale-rerun-failed="{{ctx.Locale.Tr "repo.pulls.checks_rerun_failed"}}"
+-		data-locale-delete="{{ctx.Locale.Tr "actions.runs.delete.button"}}"
+-		data-locale-delete-error="{{ctx.Locale.Tr "actions.runs.delete.error"}}"
+-		data-locale-confirm-delete="{{ctx.Locale.Tr "actions.runs.delete.confirm_action"}}"
+-		data-locale-status-unknown="{{ctx.Locale.Tr "actions.status.unknown"}}"
+-		data-locale-status-waiting="{{ctx.Locale.Tr "actions.status.waiting"}}"
+-		data-locale-status-running="{{ctx.Locale.Tr "actions.status.running"}}"
+-		data-locale-status-success="{{ctx.Locale.Tr "actions.status.success"}}"
+-		data-locale-status-failure="{{ctx.Locale.Tr "actions.status.failure"}}"
+-		data-locale-status-cancelled="{{ctx.Locale.Tr "actions.status.cancelled"}}"
+-		data-locale-status-skipped="{{ctx.Locale.Tr "actions.status.skipped"}}"
+-		data-locale-status-blocked="{{ctx.Locale.Tr "actions.status.blocked"}}"
+-		data-locale-artifacts-title="{{ctx.Locale.Tr "artifacts"}}"
+-		data-locale-confirm-delete-artifact="{{ctx.Locale.Tr "confirm_delete_artifact"}}"
+-		data-locale-show-timestamps="{{ctx.Locale.Tr "show_timestamps"}}"
+-		data-locale-show-log-seconds="{{ctx.Locale.Tr "show_log_seconds"}}"
+-		data-locale-show-full-screen="{{ctx.Locale.Tr "show_full_screen"}}"
+-		data-locale-download-logs="{{ctx.Locale.Tr "download_logs"}}"
+-		data-locale-run-attempt-label="{{ctx.Locale.Tr "actions.runs.run_attempt_label"}}"
+-		data-locale-viewing-out-of-date-run="{{ctx.Locale.Tr "actions.runs.viewing_out_of_date_run"}}"
+-		data-locale-view-most-recent-run="{{ctx.Locale.Tr "actions.runs.view_most_recent_run"}}"
+-		data-locale-pre-execution-error="{{ctx.Locale.Tr "actions.workflow.pre_execution_error"}}"
+-		data-locale-pre-execution-warning="{{ctx.Locale.Tr "actions.workflow.pre_execution_warning"}}"
+-	>
+-	</div>
++	{{template "repo/actions/view_component" .}}
+ </div>
+ 
+ {{template "base/footer" .}}
+diff --git a/templates/repo/actions/view_component.tmpl b/templates/repo/actions/view_component.tmpl
+new file mode 100644
+index 0000000000000..20da16a81a7cb
+--- /dev/null
++++ b/templates/repo/actions/view_component.tmpl
+@@ -0,0 +1,40 @@
++<div id="repo-action-view"
++	data-run-index="{{.RunIndex}}"
++	data-run-id="{{.RunID}}"
++	data-job-index="{{.JobIndex}}"
++	data-attempt-number="{{.AttemptNumber}}"
++	data-actions-url="{{.ActionsURL}}"
++	data-workflow-name="{{.WorkflowName}}"
++	data-workflow-url="{{.WorkflowURL}}"
++	data-workflow-source-url="{{.WorkflowSourceURL}}"
++	data-initial-post-response="{{.InitialData}}"
++	data-initial-artifacts-response="{{.InitialArtifactsData}}"
++	data-locale-approve="{{ctx.Locale.Tr "repo.pulls.poster_manage_approval"}}"
++	data-locale-cancel="{{ctx.Locale.Tr "cancel"}}"
++	data-locale-rerun="{{ctx.Locale.Tr "rerun"}}"
++	data-locale-rerun-all="{{ctx.Locale.Tr "rerun_all"}}"
++	data-locale-rerun-failed="{{ctx.Locale.Tr "repo.pulls.checks_rerun_failed"}}"
++	data-locale-delete="{{ctx.Locale.Tr "actions.runs.delete.button"}}"
++	data-locale-delete-error="{{ctx.Locale.Tr "actions.runs.delete.error"}}"
++	data-locale-confirm-delete="{{ctx.Locale.Tr "actions.runs.delete.confirm_action"}}"
++	data-locale-status-unknown="{{ctx.Locale.Tr "actions.status.unknown"}}"
++	data-locale-status-waiting="{{ctx.Locale.Tr "actions.status.waiting"}}"
++	data-locale-status-running="{{ctx.Locale.Tr "actions.status.running"}}"
++	data-locale-status-success="{{ctx.Locale.Tr "actions.status.success"}}"
++	data-locale-status-failure="{{ctx.Locale.Tr "actions.status.failure"}}"
++	data-locale-status-cancelled="{{ctx.Locale.Tr "actions.status.cancelled"}}"
++	data-locale-status-skipped="{{ctx.Locale.Tr "actions.status.skipped"}}"
++	data-locale-status-blocked="{{ctx.Locale.Tr "actions.status.blocked"}}"
++	data-locale-artifacts-title="{{ctx.Locale.Tr "artifacts"}}"
++	data-locale-confirm-delete-artifact="{{ctx.Locale.Tr "confirm_delete_artifact"}}"
++	data-locale-show-timestamps="{{ctx.Locale.Tr "show_timestamps"}}"
++	data-locale-show-log-seconds="{{ctx.Locale.Tr "show_log_seconds"}}"
++	data-locale-show-full-screen="{{ctx.Locale.Tr "show_full_screen"}}"
++	data-locale-download-logs="{{ctx.Locale.Tr "download_logs"}}"
++	data-locale-run-attempt-label="{{ctx.Locale.Tr "actions.runs.run_attempt_label"}}"
++	data-locale-viewing-out-of-date-run="{{ctx.Locale.Tr "actions.runs.viewing_out_of_date_run"}}"
++	data-locale-view-most-recent-run="{{ctx.Locale.Tr "actions.runs.view_most_recent_run"}}"
++	data-locale-pre-execution-error="{{ctx.Locale.Tr "actions.workflow.pre_execution_error"}}"
++	data-locale-pre-execution-warning="{{ctx.Locale.Tr "actions.workflow.pre_execution_warning"}}"
++>
++</div>

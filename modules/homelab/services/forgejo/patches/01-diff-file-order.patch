@@ -1,0 +1,181 @@
+diff --git a/services/gitdiff/gitdiff.go b/services/gitdiff/gitdiff.go
+index 990129203b7f7..1a3529b8c8c57 100644
+--- a/services/gitdiff/gitdiff.go
++++ b/services/gitdiff/gitdiff.go
+@@ -15,6 +15,7 @@ import (
+ 	"html/template"
+ 	"io"
+ 	"net/url"
++	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -1059,6 +1060,26 @@ type DiffOptions struct {
+ 	FileOnly           bool
+ }
+ 
++// compareDiffPaths orders the paths of the changed files as the file tree of the diff shows them: in each folder,
++// the folders come first and then the files, and each group is in the order of the names.
++func compareDiffPaths(a, b string) int {
++	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
++	for i := 0; i < len(as) && i < len(bs); i++ {
++		if as[i] == bs[i] {
++			continue
++		}
++		aIsFolder, bIsFolder := i < len(as)-1, i < len(bs)-1
++		if aIsFolder != bIsFolder {
++			if aIsFolder {
++				return -1
++			}
++			return 1
++		}
++		return strings.Compare(as[i], bs[i])
++	}
++	return cmp.Compare(len(as), len(bs))
++}
++
+ type DiffFileMetadata struct {
+ 	Name     string
+ 	OldName  optional.Option[string]
+@@ -1132,7 +1153,6 @@ func parseNameStatusFileListSplit(output string, pageSize int) ([]*DiffFileMetad
+ 	}
+ 
+ 	var files []*DiffFileMetadata
+-	cur := 0
+ 
+ 	// With -z, fields and records are both NUL-separated
+ 	// Split once, then walk through the parts sequentially
+@@ -1160,8 +1180,6 @@ func parseNameStatusFileListSplit(output string, pageSize int) ([]*DiffFileMetad
+ 		file := DiffFileMetadata{}
+ 		file.Name = oldName
+ 		file.NameHash = git.HashFilePathForWebUI(oldName)
+-		cur++
+-		file.OnPage = (cur + pageSize - 1) / pageSize
+ 
+ 		isRenameOrCopy := len(status) > 0 && (status[0] == 'R' || status[0] == 'C')
+ 		var newName string
+@@ -1193,6 +1211,12 @@ func parseNameStatusFileListSplit(output string, pageSize int) ([]*DiffFileMetad
+ 		files = append(files, &file)
+ 	}
+ 
++	// The order of the file tree. The pages are made after this, so each page has the files that the tree shows next to each other.
++	slices.SortStableFunc(files, func(a, b *DiffFileMetadata) int { return compareDiffPaths(a.Name, b.Name) })
++	for i, file := range files {
++		file.OnPage = (i + pageSize) / pageSize
++	}
++
+ 	return files, nil
+ }
+ 
+@@ -1333,6 +1357,8 @@ func GetDiffSimple(ctx context.Context, gitRepo *git.Repository, opts *DiffOptio
+ 	if err != nil {
+ 		return nil, nil, fmt.Errorf("unable to parse a git diff: %w", err)
+ 	}
++	// Show the files in the order of the file tree
++	slices.SortStableFunc(diff.Files, func(a, b *DiffFile) int { return compareDiffPaths(a.Name, b.Name) })
+ 
+ 	return diff, afterCommit, nil
+ }
+diff --git a/services/gitdiff/gitdiff_test.go b/services/gitdiff/gitdiff_test.go
+index 05a1c5950b570..3ec83f6949c01 100644
+--- a/services/gitdiff/gitdiff_test.go
++++ b/services/gitdiff/gitdiff_test.go
+@@ -5,6 +5,7 @@
+ package gitdiff
+ 
+ import (
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"testing"
+@@ -481,22 +482,23 @@ func TestGetDiffFull(t *testing.T) {
+ 		assert.Equal(t, 23, diff.TotalAddition)
+ 		assert.Len(t, diff.Files, 5)
+ 
+-		assert.True(t, diff.Files[0].IsVendored)
+-		assert.Equal(t, ".gitattributes", diff.Files[0].Name)
+-		assert.Equal(t, "24139dae656713ba861751fb2c2ac38839349a7a", diff.Files[0].NameHash)
++		// The order of the file tree: the folders first, and then the files
++		assert.Equal(t, "java-hello/main.java", diff.Files[0].Name)
++		assert.Equal(t, "ef9f6a406a4cde7bb5480ba7b027bdc8cd6fa11d", diff.Files[0].NameHash)
+ 
+-		assert.Equal(t, "Python", diff.Files[1].Language)
+-		assert.Equal(t, "i-am-a-python.p", diff.Files[1].Name)
+-		assert.Equal(t, "32154957b043de62cbcdbe254a53ec4c3e00c5a0", diff.Files[1].NameHash)
++		assert.Equal(t, "python-hello/hello.py", diff.Files[1].Name)
++		assert.Equal(t, "021705ba8b98778dc4e277d3a6ea1b8c6122a7f9", diff.Files[1].NameHash)
+ 
+-		assert.Equal(t, "java-hello/main.java", diff.Files[2].Name)
+-		assert.Equal(t, "ef9f6a406a4cde7bb5480ba7b027bdc8cd6fa11d", diff.Files[2].NameHash)
++		assert.True(t, diff.Files[2].IsVendored)
++		assert.Equal(t, ".gitattributes", diff.Files[2].Name)
++		assert.Equal(t, "24139dae656713ba861751fb2c2ac38839349a7a", diff.Files[2].NameHash)
+ 
+-		assert.Equal(t, "main.vendor.java", diff.Files[3].Name)
+-		assert.Equal(t, "c94fd7272f109d4d21d6df2b637c864a5ab63f46", diff.Files[3].NameHash)
++		assert.Equal(t, "Python", diff.Files[3].Language)
++		assert.Equal(t, "i-am-a-python.p", diff.Files[3].Name)
++		assert.Equal(t, "32154957b043de62cbcdbe254a53ec4c3e00c5a0", diff.Files[3].NameHash)
+ 
+-		assert.Equal(t, "python-hello/hello.py", diff.Files[4].Name)
+-		assert.Equal(t, "021705ba8b98778dc4e277d3a6ea1b8c6122a7f9", diff.Files[4].NameHash)
++		assert.Equal(t, "main.vendor.java", diff.Files[4].Name)
++		assert.Equal(t, "c94fd7272f109d4d21d6df2b637c864a5ab63f46", diff.Files[4].NameHash)
+ 	})
+ 
+ 	t.Run("Normal diff", func(t *testing.T) {
+@@ -527,27 +529,28 @@ func TestGetDiffNameStatus_GetsAllChangedFiles(t *testing.T) {
+ 
+ 	files, _ := GetDiffNameStatus(db.DefaultContext, gitRepo, "8fee858da5796dfb37704761701bb8e800ad9ef3", "5684d0c8cfdfb17fcd59101826efc9ff54b80df4", 1)
+ 
++	// The order of the file tree: the folders first, and then the files
+ 	assert.Len(t, files, 3)
+-	assert.ElementsMatch(t, files, []*DiffFileMetadata{
++	assert.Equal(t, []*DiffFileMetadata{
++		{
++			Name:     "data/schematics/testfile.mts",
++			NameHash: "5bf400e6197d3c0d5bf4aec2345abf4161d1c07a",
++			Type:     DiffFileAdd,
++			OnPage:   1,
++		},
+ 		{
+ 			Name:     ".gitattributes",
+ 			NameHash: "24139dae656713ba861751fb2c2ac38839349a7a",
+ 			Type:     DiffFileChange,
+-			OnPage:   1,
++			OnPage:   2,
+ 		},
+ 		{
+ 			Name:     "README.md",
+ 			NameHash: "8ec9a00bfd09b3190ac6b22251dbb1aa95a0579d",
+ 			Type:     DiffFileAdd,
+-			OnPage:   2,
+-		},
+-		{
+-			Name:     "data/schematics/testfile.mts",
+-			NameHash: "5bf400e6197d3c0d5bf4aec2345abf4161d1c07a",
+-			Type:     DiffFileAdd,
+ 			OnPage:   3,
+ 		},
+-	})
++	}, files)
+ 
+ 	gitRepo.Close()
+ 	gitRepo, err = git.OpenRepository(git.DefaultContext, "./../../modules/git/tests/repos/renames")
+@@ -568,6 +571,16 @@ func TestGetDiffNameStatus_GetsAllChangedFiles(t *testing.T) {
+ 	})
+ }
+ 
++func TestCompareDiffPaths(t *testing.T) {
++	// In each folder, the folders come first, and then the files. Each group is in the order of the names.
++	shuffled := []string{"z/a.txt", "b.txt", "a/c.txt", "a/z/y.txt", "a/b/z.txt"}
++	slices.SortFunc(shuffled, compareDiffPaths)
++	assert.Equal(t, []string{"a/b/z.txt", "a/z/y.txt", "a/c.txt", "z/a.txt", "b.txt"}, shuffled)
++	assert.Equal(t, 0, compareDiffPaths("a/b", "a/b"))
++	assert.Negative(t, compareDiffPaths("dir/file", "file"))
++	assert.Positive(t, compareDiffPaths("file", "dir/file"))
++}
++
+ func TestDiffLine_GetExpandDirection(t *testing.T) {
+ 	tests := []struct {
+ 		name           string

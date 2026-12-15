@@ -1,0 +1,702 @@
+diff --git a/modules/actionslive/actionslive.go b/modules/actionslive/actionslive.go
+new file mode 100644
+index 0000000000000..3b4dacb4b29f0
+--- /dev/null
++++ b/modules/actionslive/actionslive.go
+@@ -0,0 +1,140 @@
++// Copyright 2026 The Forgejo Authors. All rights reserved.
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Package actionslive sends a short event to the open pages of a repository when a workflow run or a job changes,
++// so that the pages can fetch the new state at once and do not have to ask again and again.
++package actionslive
++
++import (
++	"sync"
++	"time"
++)
++
++const (
++	// Events of one subscriber are collected for this time and sent together.
++	coalesceTime = 100 * time.Millisecond
++	// A subscriber with more waiting events than this gets one event that means "everything".
++	maxPending = 1000
++	// The most subscribers that the hub accepts at the same time.
++	maxSubscribers = 2000
++)
++
++// Event tells that a run or a job changed. A zero event means that any run or job can have changed.
++// Log is true when only the log of the job got new lines. The status of the run and its jobs is the same then.
++type Event struct {
++	RunID int64 `json:"run,omitempty"`
++	JobID int64 `json:"job,omitempty"`
++	Log   bool  `json:"log,omitempty"`
++}
++
++// Subscription receives the events of one repository.
++type Subscription struct {
++	repoID int64
++
++	mu      sync.Mutex
++	pending map[Event]struct{}
++	signal  chan struct{}
++	closed  chan struct{}
++	once    sync.Once
++}
++
++var (
++	mu   sync.RWMutex
++	subs = make(map[int64]map[*Subscription]struct{})
++	n    int
++)
++
++// Subscribe starts to receive the events of a repository. It returns nil when there are too many subscribers.
++// The caller must call Close.
++func Subscribe(repoID int64) *Subscription {
++	mu.Lock()
++	defer mu.Unlock()
++	if n >= maxSubscribers {
++		return nil
++	}
++	s := &Subscription{
++		repoID:  repoID,
++		pending: make(map[Event]struct{}),
++		signal:  make(chan struct{}, 1),
++		closed:  make(chan struct{}),
++	}
++	if subs[repoID] == nil {
++		subs[repoID] = make(map[*Subscription]struct{})
++	}
++	subs[repoID][s] = struct{}{}
++	n++
++	return s
++}
++
++// Close stops the subscription. A call to Next that waits returns at once.
++func (s *Subscription) Close() {
++	s.once.Do(func() {
++		close(s.closed)
++		mu.Lock()
++		defer mu.Unlock()
++		delete(subs[s.repoID], s)
++		if len(subs[s.repoID]) == 0 {
++			delete(subs, s.repoID)
++		}
++		n--
++	})
++}
++
++// Publish sends an event to the subscribers of a repository. It does not wait.
++func Publish(repoID int64, event Event) {
++	mu.RLock()
++	defer mu.RUnlock()
++	for s := range subs[repoID] {
++		s.add(event)
++	}
++}
++
++func (s *Subscription) add(event Event) {
++	s.mu.Lock()
++	if len(s.pending) >= maxPending {
++		clear(s.pending)
++		event = Event{}
++	}
++	s.pending[event] = struct{}{}
++	s.mu.Unlock()
++	select {
++	case s.signal <- struct{}{}:
++	default:
++	}
++}
++
++// Next waits for events and returns them, without repeats. It returns nil when the subscription closes or
++// done closes.
++func (s *Subscription) Next(done <-chan struct{}) []Event {
++	for {
++		select {
++		case <-s.signal:
++		case <-s.closed:
++			return nil
++		case <-done:
++			return nil
++		}
++		// Wait a short time, so that a burst of events is one message.
++		timer := time.NewTimer(coalesceTime)
++		select {
++		case <-timer.C:
++		case <-s.closed:
++			timer.Stop()
++			return nil
++		case <-done:
++			timer.Stop()
++			return nil
++		}
++
++		s.mu.Lock()
++		events := make([]Event, 0, len(s.pending))
++		for event := range s.pending {
++			events = append(events, event)
++		}
++		clear(s.pending)
++		s.mu.Unlock()
++		if len(events) > 0 {
++			return events
++		}
++	}
++}
+diff --git a/modules/actionslive/actionslive_test.go b/modules/actionslive/actionslive_test.go
+new file mode 100644
+index 0000000000000..5fcd5144404a0
+--- /dev/null
++++ b/modules/actionslive/actionslive_test.go
+@@ -0,0 +1,63 @@
++package actionslive
++
++import (
++	"testing"
++	"time"
++)
++
++func TestCoalesceAndRepos(t *testing.T) {
++	a := Subscribe(1)
++	b := Subscribe(2)
++	defer a.Close()
++	defer b.Close()
++	done := make(chan struct{})
++	for range 5 {
++		Publish(1, Event{RunID: 7, JobID: 3})
++	}
++	Publish(1, Event{RunID: 8})
++	got := a.Next(done)
++	if len(got) != 2 {
++		t.Fatalf("want 2 events, got %v", got)
++	}
++	// the other repository gets nothing
++	go func() { time.Sleep(300 * time.Millisecond); close(done) }()
++	if got := b.Next(done); got != nil {
++		t.Fatalf("want nil, got %v", got)
++	}
++}
++
++func TestCloseAndCap(t *testing.T) {
++	a := Subscribe(1)
++	res := make(chan []Event)
++	go func() { res <- a.Next(make(chan struct{})) }()
++	time.Sleep(50 * time.Millisecond)
++	a.Close()
++	a.Close()
++	if got := <-res; got != nil {
++		t.Fatalf("want nil, got %v", got)
++	}
++	if n != 0 || len(subs) != 0 {
++		t.Fatalf("leak: %d %v", n, subs)
++	}
++}
++
++func TestOverflow(t *testing.T) {
++	a := Subscribe(1)
++	defer a.Close()
++	for i := range maxPending + 5 {
++		Publish(1, Event{RunID: int64(i + 1)})
++	}
++	got := a.Next(make(chan struct{}))
++	if len(got) > maxPending {
++		t.Fatalf("too many: %d", len(got))
++	}
++	found := false
++	for _, e := range got {
++		if e == (Event{}) {
++			found = true
++		}
++	}
++	if !found {
++		t.Fatalf("no catch-all event")
++	}
++}
+diff --git a/modules/websocket/websocket.go b/modules/websocket/websocket.go
+new file mode 100644
+index 0000000000000..d715968824fcc
+--- /dev/null
++++ b/modules/websocket/websocket.go
+@@ -0,0 +1,268 @@
++// Copyright 2026 The Forgejo Authors. All rights reserved.
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Package websocket is a small WebSocket server (RFC 6455) for short text messages.
++package websocket
++
++import (
++	"bufio"
++	"crypto/sha1"
++	"encoding/base64"
++	"encoding/binary"
++	"errors"
++	"io"
++	"net"
++	"net/http"
++	"net/url"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	opContinuation = 0x0
++	opText         = 0x1
++	opClose        = 0x8
++	opPing         = 0x9
++	opPong         = 0xA
++
++	// MaxMessageSize is the largest message that a client can send, in bytes.
++	MaxMessageSize = 64 * 1024
++
++	writeTimeout = 10 * time.Second
++)
++
++// ErrClosed is returned by ReadText when the other side closed the connection.
++var ErrClosed = errors.New("websocket: closed")
++
++// Conn is the server side of a WebSocket connection.
++type Conn struct {
++	conn net.Conn
++	rw   *bufio.ReadWriter
++	// wmu makes one writer at a time
++	wmu sync.Mutex
++	// idle is the longest time to wait for the next message of the other side, or zero to wait without end
++	idle time.Duration
++}
++
++// Upgrade changes an HTTP request to a WebSocket connection. A request from another site is refused.
++// hijack takes over the connection. When it is nil, the connection comes from w, also through the wrappers of w.
++// When Upgrade returns an error, it already sent the HTTP error response.
++func Upgrade(w http.ResponseWriter, r *http.Request, hijack func() (net.Conn, *bufio.ReadWriter, error)) (*Conn, error) {
++	fail := func(status int, msg string) (*Conn, error) {
++		http.Error(w, msg, status)
++		return nil, errors.New("websocket: " + msg)
++	}
++	if r.Method != http.MethodGet {
++		return fail(http.StatusMethodNotAllowed, "method not allowed")
++	}
++	if !headerHas(r.Header, "Connection", "upgrade") || !headerHas(r.Header, "Upgrade", "websocket") {
++		return fail(http.StatusBadRequest, "not a WebSocket request")
++	}
++	if r.Header.Get("Sec-WebSocket-Version") != "13" {
++		w.Header().Set("Sec-WebSocket-Version", "13")
++		return fail(http.StatusUpgradeRequired, "unsupported WebSocket version")
++	}
++	key := r.Header.Get("Sec-WebSocket-Key")
++	if key == "" {
++		return fail(http.StatusBadRequest, "missing key")
++	}
++	if !sameOrigin(r) {
++		return fail(http.StatusForbidden, "origin not allowed")
++	}
++	if hijack == nil {
++		// The response writer can be wrapped. The controller finds the connection through the wrappers.
++		hijack = http.NewResponseController(w).Hijack
++	}
++	conn, rw, err := hijack()
++	if err != nil {
++		return fail(http.StatusInternalServerError, "connection cannot be taken over: "+err.Error())
++	}
++
++	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
++	response := "HTTP/1.1 101 Switching Protocols\r\n" +
++		"Upgrade: websocket\r\n" +
++		"Connection: Upgrade\r\n" +
++		"Sec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(sum[:]) + "\r\n\r\n"
++	_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
++	if _, err := rw.WriteString(response); err != nil {
++		_ = conn.Close()
++		return nil, err
++	}
++	if err := rw.Flush(); err != nil {
++		_ = conn.Close()
++		return nil, err
++	}
++	_ = conn.SetWriteDeadline(time.Time{})
++	return &Conn{conn: conn, rw: rw}, nil
++}
++
++// headerHas tells if a comma separated header has a token, in any letter case.
++func headerHas(h http.Header, name, token string) bool {
++	for _, value := range h.Values(name) {
++		for part := range strings.SplitSeq(value, ",") {
++			if strings.EqualFold(strings.TrimSpace(part), token) {
++				return true
++			}
++		}
++	}
++	return false
++}
++
++// sameOrigin tells if the request has no Origin header, or an Origin with the host of the request.
++func sameOrigin(r *http.Request) bool {
++	origin := r.Header.Get("Origin")
++	if origin == "" {
++		return true
++	}
++	u, err := url.Parse(origin)
++	if err != nil {
++		return false
++	}
++	return strings.EqualFold(u.Host, r.Host)
++}
++
++// Close closes the connection without a close message.
++func (c *Conn) Close() error {
++	return c.conn.Close()
++}
++
++// SetIdleTimeout sets how long a read waits for the next message of the other side, pongs included. After this time
++// the read fails. A browser answers a ping by itself, so a page that is still there always sends something.
++func (c *Conn) SetIdleTimeout(d time.Duration) {
++	c.idle = d
++}
++
++// WriteText sends a text message.
++func (c *Conn) WriteText(message []byte) error {
++	return c.writeFrame(opText, message)
++}
++
++// WritePing sends a ping, to check that the other side is there.
++func (c *Conn) WritePing() error {
++	return c.writeFrame(opPing, nil)
++}
++
++// WriteClose sends a close message with a status code, as the last message.
++func (c *Conn) WriteClose(code uint16) error {
++	payload := make([]byte, 2)
++	binary.BigEndian.PutUint16(payload, code)
++	return c.writeFrame(opClose, payload)
++}
++
++func (c *Conn) writeFrame(opcode byte, payload []byte) error {
++	c.wmu.Lock()
++	defer c.wmu.Unlock()
++
++	header := []byte{0x80 | opcode}
++	switch n := len(payload); {
++	case n < 126:
++		header = append(header, byte(n))
++	case n <= 0xFFFF:
++		header = append(header, 126, byte(n>>8), byte(n))
++	default:
++		header = append(header, 127)
++		header = binary.BigEndian.AppendUint64(header, uint64(n))
++	}
++	_ = c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
++	if _, err := c.rw.Write(header); err != nil {
++		return err
++	}
++	if _, err := c.rw.Write(payload); err != nil {
++		return err
++	}
++	return c.rw.Flush()
++}
++
++// ReadText returns the next text message. It answers pings and pongs by itself. It returns ErrClosed when the
++// other side sends a close message.
++func (c *Conn) ReadText() ([]byte, error) {
++	var message []byte
++	collecting := false
++	for {
++		fin, opcode, payload, err := c.readFrame()
++		if err != nil {
++			return nil, err
++		}
++		switch opcode {
++		case opPing:
++			if err := c.writeFrame(opPong, payload); err != nil {
++				return nil, err
++			}
++		case opPong:
++		case opClose:
++			_ = c.writeFrame(opClose, payload)
++			return nil, ErrClosed
++		case opText, opContinuation:
++			if opcode == opText {
++				if collecting {
++					return nil, errors.New("websocket: new message in the middle of a message")
++				}
++				collecting = true
++				message = message[:0]
++			} else if !collecting {
++				return nil, errors.New("websocket: continuation without a message")
++			}
++			if len(message)+len(payload) > MaxMessageSize {
++				return nil, errors.New("websocket: message too large")
++			}
++			message = append(message, payload...)
++			if fin {
++				return message, nil
++			}
++		default:
++			return nil, errors.New("websocket: unsupported message type")
++		}
++	}
++}
++
++func (c *Conn) readFrame() (fin bool, opcode byte, payload []byte, err error) {
++	var head [2]byte
++	if c.idle > 0 {
++		_ = c.conn.SetReadDeadline(time.Now().Add(c.idle))
++	}
++	if _, err = io.ReadFull(c.rw, head[:]); err != nil {
++		return false, 0, nil, err
++	}
++	fin = head[0]&0x80 != 0
++	if head[0]&0x70 != 0 {
++		return false, 0, nil, errors.New("websocket: unsupported extension bits")
++	}
++	opcode = head[0] & 0x0F
++	if head[1]&0x80 == 0 {
++		return false, 0, nil, errors.New("websocket: message from client is not masked")
++	}
++	length := uint64(head[1] & 0x7F)
++	switch length {
++	case 126:
++		var b [2]byte
++		if _, err = io.ReadFull(c.rw, b[:]); err != nil {
++			return false, 0, nil, err
++		}
++		length = uint64(binary.BigEndian.Uint16(b[:]))
++	case 127:
++		var b [8]byte
++		if _, err = io.ReadFull(c.rw, b[:]); err != nil {
++			return false, 0, nil, err
++		}
++		length = binary.BigEndian.Uint64(b[:])
++	}
++	if length > MaxMessageSize {
++		return false, 0, nil, errors.New("websocket: message too large")
++	}
++	if opcode >= opClose && (length > 125 || !fin) {
++		return false, 0, nil, errors.New("websocket: bad control message")
++	}
++	var mask [4]byte
++	if _, err = io.ReadFull(c.rw, mask[:]); err != nil {
++		return false, 0, nil, err
++	}
++	payload = make([]byte, length)
++	if _, err = io.ReadFull(c.rw, payload); err != nil {
++		return false, 0, nil, err
++	}
++	for i := range payload {
++		payload[i] ^= mask[i%4]
++	}
++	return fin, opcode, payload, nil
++}
+diff --git a/modules/websocket/websocket_test.go b/modules/websocket/websocket_test.go
+new file mode 100644
+index 0000000000000..bc2406040a77f
+--- /dev/null
++++ b/modules/websocket/websocket_test.go
+@@ -0,0 +1,207 @@
++package websocket
++
++import (
++	"bufio"
++	"crypto/sha1"
++	"encoding/base64"
++	"encoding/binary"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++)
++
++func clientFrame(opcode byte, fin bool, payload []byte) []byte {
++	b0 := opcode
++	if fin {
++		b0 |= 0x80
++	}
++	out := []byte{b0}
++	n := len(payload)
++	switch {
++	case n < 126:
++		out = append(out, 0x80|byte(n))
++	case n <= 0xFFFF:
++		out = append(out, 0x80|126, byte(n>>8), byte(n))
++	default:
++		out = append(out, 0x80|127)
++		out = binary.BigEndian.AppendUint64(out, uint64(n))
++	}
++	mask := []byte{1, 2, 3, 4}
++	out = append(out, mask...)
++	for i, c := range payload {
++		out = append(out, c^mask[i%4])
++	}
++	return out
++}
++
++func readServerFrame(t *testing.T, r *bufio.Reader) (byte, []byte) {
++	t.Helper()
++	var h [2]byte
++	if _, err := io.ReadFull(r, h[:]); err != nil {
++		t.Fatal(err)
++	}
++	n := int(h[1] & 0x7F)
++	if h[1]&0x80 != 0 {
++		t.Fatal("server frame is masked")
++	}
++	switch n {
++	case 126:
++		var b [2]byte
++		io.ReadFull(r, b[:])
++		n = int(binary.BigEndian.Uint16(b[:]))
++	case 127:
++		var b [8]byte
++		io.ReadFull(r, b[:])
++		n = int(binary.BigEndian.Uint64(b[:]))
++	}
++	p := make([]byte, n)
++	io.ReadFull(r, p)
++	return h[0] & 0x0F, p
++}
++
++// wrapped is a response writer that only wraps, as the wrappers of Forgejo do.
++type wrapped struct {
++	http.ResponseWriter
++}
++
++func (w wrapped) Unwrap() http.ResponseWriter { return w.ResponseWriter }
++
++func setup(t *testing.T, handler func(*Conn)) (net.Conn, *bufio.Reader, string) {
++	t.Helper()
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		c, err := Upgrade(wrapped{w}, r, nil)
++		if err != nil {
++			return
++		}
++		defer c.Close()
++		handler(c)
++	}))
++	t.Cleanup(srv.Close)
++	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { conn.Close() })
++	conn.SetDeadline(time.Now().Add(5 * time.Second))
++	key := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
++	host := strings.TrimPrefix(srv.URL, "http://")
++	io.WriteString(conn, "GET /live HTTP/1.1\r\nHost: "+host+"\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+key+"\r\nOrigin: http://"+host+"\r\n\r\n")
++	r := bufio.NewReader(conn)
++	status, _ := r.ReadString('\n')
++	if !strings.Contains(status, "101") {
++		t.Fatalf("status: %q", status)
++	}
++	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
++	want := base64.StdEncoding.EncodeToString(sum[:])
++	ok := false
++	for {
++		line, _ := r.ReadString('\n')
++		if line == "\r\n" || line == "" {
++			break
++		}
++		if strings.Contains(line, want) {
++			ok = true
++		}
++	}
++	if !ok {
++		t.Fatal("bad accept")
++	}
++	return conn, r, host
++}
++
++func TestEchoPingFragmentsClose(t *testing.T) {
++	conn, r, _ := setup(t, func(c *Conn) {
++		for {
++			m, err := c.ReadText()
++			if err != nil {
++				if err != ErrClosed {
++					t.Logf("read: %v", err)
++				}
++				return
++			}
++			c.WriteText(append([]byte("echo:"), m...))
++		}
++	})
++	conn.Write(clientFrame(opText, true, []byte("hello")))
++	op, p := readServerFrame(t, r)
++	if op != opText || string(p) != "echo:hello" {
++		t.Fatalf("got %d %q", op, p)
++	}
++	// ping gets a pong with the same data
++	conn.Write(clientFrame(opPing, true, []byte("xx")))
++	op, p = readServerFrame(t, r)
++	if op != opPong || string(p) != "xx" {
++		t.Fatalf("got %d %q", op, p)
++	}
++	// a message in two fragments with a ping between
++	conn.Write(clientFrame(opText, false, []byte("ab")))
++	conn.Write(clientFrame(opPing, true, nil))
++	conn.Write(clientFrame(opContinuation, true, []byte("cd")))
++	op, _ = readServerFrame(t, r)
++	if op != opPong {
++		t.Fatalf("want pong, got %d", op)
++	}
++	op, p = readServerFrame(t, r)
++	if op != opText || string(p) != "echo:abcd" {
++		t.Fatalf("got %d %q", op, p)
++	}
++	// a long message uses the 16 bit length
++	long := strings.Repeat("z", 300)
++	conn.Write(clientFrame(opText, true, []byte(long)))
++	op, p = readServerFrame(t, r)
++	if op != opText || string(p) != "echo:"+long {
++		t.Fatalf("long: %d %d", op, len(p))
++	}
++	conn.Write(clientFrame(opClose, true, []byte{0x03, 0xE8}))
++	op, _ = readServerFrame(t, r)
++	if op != opClose {
++		t.Fatalf("want close, got %d", op)
++	}
++}
++
++func TestRefusals(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if c, err := Upgrade(wrapped{w}, r, nil); err == nil {
++			c.Close()
++		}
++	}))
++	defer srv.Close()
++	do := func(mod func(*http.Request)) int {
++		req, _ := http.NewRequest("GET", srv.URL, nil)
++		req.Header.Set("Connection", "Upgrade")
++		req.Header.Set("Upgrade", "websocket")
++		req.Header.Set("Sec-WebSocket-Version", "13")
++		req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
++		mod(req)
++		resp, err := http.DefaultClient.Do(req)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer resp.Body.Close()
++		return resp.StatusCode
++	}
++	if got := do(func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }); got != 403 {
++		t.Fatalf("cross origin: %d", got)
++	}
++	if got := do(func(r *http.Request) { r.Header.Set("Sec-WebSocket-Version", "8") }); got != 426 {
++		t.Fatalf("version: %d", got)
++	}
++	if got := do(func(r *http.Request) { r.Header.Del("Upgrade") }); got != 400 {
++		t.Fatalf("no upgrade: %d", got)
++	}
++}
++
++func TestUnmaskedRefused(t *testing.T) {
++	conn, _, _ := setup(t, func(c *Conn) {
++		_, err := c.ReadText()
++		if err == nil {
++			t.Error("want error")
++		}
++	})
++	conn.Write([]byte{0x81, 0x02, 'h', 'i'})
++	io.Copy(io.Discard, conn)
++}

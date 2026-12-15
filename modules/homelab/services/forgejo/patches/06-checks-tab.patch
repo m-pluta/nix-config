@@ -1,0 +1,592 @@
+diff --git a/options/locale/locale_en-US.ini b/options/locale/locale_en-US.ini
+index e898b0cddf8d8..3e509b3fde9ca 100644
+--- a/options/locale/locale_en-US.ini
++++ b/options/locale/locale_en-US.ini
+@@ -1738,6 +1738,9 @@ pulls.create = Create pull request
+ pulls.change_target_branch_at = `changed target branch from <b>%s</b> to <b>%s</b> %s`
+ pulls.tab_conversation = Conversation
+ pulls.tab_commits = Commits
++pulls.tab_checks = Checks
++pulls.no_checks = No checks ran on the latest commit of this pull request.
++pulls.checks_rerun_job = Re-run this job
+ pulls.checks_rerun_failed = Re-run failed jobs
+ pulls.tab_files = Files changed
+ pulls.reopen_to_merge = Please reopen this pull request to perform a merge.
+diff --git a/routers/web/repo/actions/checks.go b/routers/web/repo/actions/checks.go
+new file mode 100644
+index 0000000000000..e1f6d275371a8
+--- /dev/null
++++ b/routers/web/repo/actions/checks.go
+@@ -0,0 +1,169 @@
++// Copyright 2026 The Forgejo Authors. All rights reserved.
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++package actions
++
++import (
++	"fmt"
++	"net/http"
++	"sort"
++	"time"
++
++	actions_model "forgejo.org/models/actions"
++	"forgejo.org/models/db"
++	"forgejo.org/models/unit"
++	"forgejo.org/modules/base"
++	"forgejo.org/routers/web/repo"
++	app_context "forgejo.org/services/context"
++)
++
++const tplPullChecks base.TplName = "repo/pulls/checks"
++
++// checkJob is one job of a workflow run on the "Checks" tab.
++type checkJob struct {
++	Name     string
++	Status   string
++	Duration string
++	Link     string
++	Selected bool
++	// The address to rerun the job, empty when the user cannot
++	RerunLink string
++}
++
++// checkRun is one workflow run on the "Checks" tab.
++type checkRun struct {
++	Title       string
++	Workflow    string
++	Event       string
++	Status      string
++	Duration    string
++	SummaryLink string
++	Selected    bool
++	Jobs        []*checkJob
++}
++
++// ViewPullChecks shows the workflow runs of the latest commit of a pull request: the summary of a run with its job
++// graph, or the log of one job.
++func ViewPullChecks(ctx *app_context.Context) {
++	prInfo := repo.PrepareViewPullChecks(ctx)
++	if ctx.Written() {
++		return
++	}
++
++	runs, err := db.Find[actions_model.ActionRun](ctx, actions_model.FindRunOptions{
++		RepoID:    ctx.Repo.Repository.ID,
++		CommitSHA: prInfo.HeadCommitID,
++	})
++	if err != nil {
++		ctx.ServerError("FindRuns", err)
++		return
++	}
++
++	canWrite := ctx.Repo.CanWrite(unit.TypeActions)
++	checksLink := fmt.Sprintf("%s/pulls/%d/checks", ctx.Repo.RepoLink, ctx.ParamsInt64(":index"))
++	wantRun := ctx.FormInt64("run")
++	wantJob := ctx.FormInt64("job")
++	wantAttempt := ctx.FormInt64("attempt")
++	viewJob := ctx.FormString("job") != ""
++
++	// The runs are newest first. Show only the newest run of each workflow and event.
++	seen := make(map[string]bool)
++	checkRuns := make([]*checkRun, 0, len(runs))
++	var selectedRun *checkRun
++	var jobRunIndex, jobIndex, jobAttempt int64 = -1, -1, 1
++	for _, run := range runs {
++		key := run.WorkflowID + "\x00" + string(run.TriggerEvent)
++		if seen[key] {
++			continue
++		}
++		seen[key] = true
++
++		jobs, err := actions_model.GetRunJobsByRunID(ctx, run.ID)
++		if err != nil {
++			ctx.ServerError("GetRunJobsByRunID", err)
++			return
++		}
++
++		cr := &checkRun{
++			Title:       run.Title,
++			Workflow:    run.WorkflowID,
++			Event:       string(run.TriggerEvent),
++			Status:      run.Status.String(),
++			Duration:    run.Duration().Round(time.Second).String(),
++			SummaryLink: fmt.Sprintf("%s?run=%d", checksLink, run.Index),
++		}
++		runLink := fmt.Sprintf("%s/actions/runs/%d", ctx.Repo.RepoLink, run.Index)
++		for i, job := range jobs {
++			cj := &checkJob{
++				Name:     job.Name,
++				Status:   job.Status.String(),
++				Duration: job.Duration().Round(time.Second).String(),
++				Link:     fmt.Sprintf("%s?run=%d&job=%d", checksLink, run.Index, i),
++			}
++			if canWrite {
++				canRerunJob, err := job.CanBeRerun(ctx)
++				if err != nil {
++					ctx.ServerError("CanBeRerun", err)
++					return
++				}
++				if canRerunJob {
++					cj.RerunLink = fmt.Sprintf("%s/jobs/%d/rerun", runLink, i)
++				}
++			}
++			if viewJob && run.Index == wantRun && int64(i) == wantJob {
++				cj.Selected = true
++				jobRunIndex, jobIndex = run.Index, int64(i)
++				if job.Attempt > 0 {
++					jobAttempt = job.Attempt
++				}
++				// An older attempt, when the address has one
++				if wantAttempt > 0 {
++					jobAttempt = wantAttempt
++				}
++			}
++			cr.Jobs = append(cr.Jobs, cj)
++		}
++		if run.Index == wantRun {
++			selectedRun = cr
++		}
++		checkRuns = append(checkRuns, cr)
++	}
++
++	sort.SliceStable(checkRuns, func(a, b int) bool {
++		if checkRuns[a].Workflow != checkRuns[b].Workflow {
++			return checkRuns[a].Workflow < checkRuns[b].Workflow
++		}
++		return checkRuns[a].Event < checkRuns[b].Event
++	})
++	ctx.Data["CheckRuns"] = checkRuns
++
++	// A job: show its log.
++	if jobIndex >= 0 {
++		ctx.Data["HideJobList"] = true
++		ctx.Data["ChecksURL"] = checksLink
++		if !prepareJobView(ctx, jobRunIndex, jobIndex, jobAttempt) {
++			return
++		}
++		ctx.Data["HasSelectedJob"] = true
++		ctx.HTML(http.StatusOK, tplPullChecks)
++		return
++	}
++
++	// Else: show the summary of the selected run. Without a selection, show the first failed run, or else the first run.
++	if selectedRun == nil {
++		for _, cr := range checkRuns {
++			if cr.Status == actions_model.StatusFailure.String() {
++				selectedRun = cr
++				break
++			}
++		}
++	}
++	if selectedRun == nil && len(checkRuns) > 0 {
++		selectedRun = checkRuns[0]
++	}
++	if selectedRun != nil {
++		selectedRun.Selected = true
++		ctx.Data["SummaryRuns"] = []*checkRun{selectedRun}
++	}
++	ctx.HTML(http.StatusOK, tplPullChecks)
++}
+diff --git a/routers/web/repo/pull.go b/routers/web/repo/pull.go
+index 1a3e726bfd757..08d56d0396f7a 100644
+--- a/routers/web/repo/pull.go
++++ b/routers/web/repo/pull.go
+@@ -516,6 +516,7 @@ func PrepareMergedViewPullInfo(ctx *context.Context, issue *issues_model.Issue)
+ 	}
+ 	ctx.Data["NumCommits"] = len(compareInfo.Commits)
+ 	ctx.Data["NumFiles"] = compareInfo.NumFiles
++	setPullNumChecks(ctx, compareInfo.HeadCommitID)
+ 
+ 	commitIDs := map[string]bool{}
+ 	for _, commit := range compareInfo.Commits {
+@@ -622,6 +623,7 @@ func PrepareViewPullInfo(ctx *context.Context, issue *issues_model.Issue) *git.C
+ 
+ 		ctx.Data["NumCommits"] = len(compareInfo.Commits)
+ 		ctx.Data["NumFiles"] = compareInfo.NumFiles
++		setPullNumChecks(ctx, compareInfo.HeadCommitID)
+ 
+ 		commitIDs := map[string]bool{}
+ 		for _, commit := range compareInfo.Commits {
+@@ -805,6 +807,7 @@ func PrepareViewPullInfo(ctx *context.Context, issue *issues_model.Issue) *git.C
+ 
+ 	ctx.Data["NumCommits"] = len(compareInfo.Commits)
+ 	ctx.Data["NumFiles"] = compareInfo.NumFiles
++	setPullNumChecks(ctx, compareInfo.HeadCommitID)
+ 
+ 	commitIDs := map[string]bool{}
+ 	for _, commit := range compareInfo.Commits {
+@@ -863,6 +866,72 @@ func GetPullCommits(ctx *context.Context) {
+ }
+ 
+ // ViewPullCommits show commits for a pull request
++// setPullNumChecks sets the number of jobs on the "Checks" tab: the jobs of the newest run of each workflow and event
++// for the commit.
++func setPullNumChecks(ctx *context.Context, commitSHA string) {
++	if commitSHA == "" || !ctx.Repo.CanRead(unit.TypeActions) {
++		return
++	}
++	runs, err := db.Find[actions_model.ActionRun](ctx, actions_model.FindRunOptions{
++		RepoID:    ctx.Repo.Repository.ID,
++		CommitSHA: commitSHA,
++	})
++	if err != nil {
++		log.Error("FindRuns: %v", err)
++		return
++	}
++	seen := make(map[string]bool)
++	num := 0
++	for _, run := range runs {
++		key := run.WorkflowID + "\x00" + string(run.TriggerEvent)
++		if seen[key] {
++			continue
++		}
++		seen[key] = true
++		jobs, err := actions_model.GetRunJobsByRunID(ctx, run.ID)
++		if err != nil {
++			log.Error("GetRunJobsByRunID: %v", err)
++			return
++		}
++		num += len(jobs)
++	}
++	ctx.Data["NumChecks"] = num
++}
++
++// PrepareViewPullChecks sets the pull request data for the "Checks" tab and returns its compare info.
++func PrepareViewPullChecks(ctx *context.Context) *git.CompareInfo {
++	ctx.Data["PageIsPullList"] = true
++	ctx.Data["PageIsPullChecks"] = true
++
++	issue, ok := getPullInfo(ctx)
++	if !ok {
++		return nil
++	}
++
++	var prInfo *git.CompareInfo
++	if issue.PullRequest.HasMerged {
++		prInfo = PrepareMergedViewPullInfo(ctx, issue)
++	} else {
++		prInfo = PrepareViewPullInfo(ctx, issue)
++	}
++	if ctx.Written() {
++		return nil
++	} else if prInfo == nil {
++		ctx.NotFound("PrepareViewPullChecks", nil)
++		return nil
++	}
++
++	ctx.Data["HasIssuesOrPullsWritePermission"] = ctx.Repo.CanWriteIssuesOrPulls(issue.IsPull)
++	ctx.Data["IsIssuePoster"] = ctx.IsSigned && issue.IsPoster(ctx.Doer.ID)
++
++	PrepareBranchList(ctx)
++	if ctx.Written() {
++		return nil
++	}
++	getBranchData(ctx, issue)
++	return prInfo
++}
++
+ func ViewPullCommits(ctx *context.Context) {
+ 	ctx.Data["PageIsPullList"] = true
+ 	ctx.Data["PageIsPullCommits"] = true
+diff --git a/routers/web/web.go b/routers/web/web.go
+index 841adf28d2258..cef40eecb64f2 100644
+--- a/routers/web/web.go
++++ b/routers/web/web.go
+@@ -1758,6 +1758,7 @@ func registerRoutes(m *web.Route) {
+ 			m.Post("/update", repo.UpdatePullRequest)
+ 			m.Post("/set_allow_maintainer_edit", web.Bind(forms.UpdateAllowEditsForm{}), repo.SetAllowEdits)
+ 			m.Post("/cleanup", context.RepoMustNotBeArchived(), context.RepoRef(), repo.CleanUpPullRequest)
++			m.Get("/checks", context.RepoRef(), repo.SetWhitespaceBehavior, repo.GetPullDiffStats, reqRepoActionsReader, actions.MustEnableActions, actions.ViewPullChecks)
+ 			m.Group("/files", func() {
+ 				m.Get("", context.RepoRef(), repo.SetEditorconfigIfExists, repo.SetDiffViewStyle, repo.SetWhitespaceBehavior, repo.SetShowOutdatedComments, repo.ViewPullFilesForAllCommitsOfPr)
+ 				m.Get("/{sha:[a-f0-9]{4,64}}", context.RepoRef(), repo.SetEditorconfigIfExists, repo.SetDiffViewStyle, repo.SetWhitespaceBehavior, repo.SetShowOutdatedComments, repo.ViewPullFilesStartingFromCommit)
+diff --git a/templates/repo/actions/view_component.tmpl b/templates/repo/actions/view_component.tmpl
+index 20da16a81a7cb..9ceb1a7c6ca68 100644
+--- a/templates/repo/actions/view_component.tmpl
++++ b/templates/repo/actions/view_component.tmpl
+@@ -1,4 +1,6 @@
+ <div id="repo-action-view"
++	{{if .HideJobList}}data-hide-job-list="true"{{end}}
++	{{if .ChecksURL}}data-checks-url="{{.ChecksURL}}"{{end}}
+ 	data-run-index="{{.RunIndex}}"
+ 	data-run-id="{{.RunID}}"
+ 	data-job-index="{{.JobIndex}}"
+diff --git a/templates/repo/pulls/checks.tmpl b/templates/repo/pulls/checks.tmpl
+new file mode 100644
+index 0000000000000..67b7ead74dac3
+--- /dev/null
++++ b/templates/repo/pulls/checks.tmpl
+@@ -0,0 +1,51 @@
++{{template "base/head" .}}
++<div role="main" aria-label="{{.Title}}" class="page-content repository view issue pull checks">
++	{{template "repo/header" .}}
++	<div class="ui container">
++		{{template "repo/issue/view_title" .}}
++		{{template "repo/pulls/tab_menu" .}}
++		{{if .CheckRuns}}
++		<div class="pull-checks">
++			<nav class="pull-checks-sidebar">
++				{{range .CheckRuns}}
++				<div class="pull-checks-run">
++					<a class="pull-checks-run-title{{if .Selected}} selected{{end}}" href="{{.SummaryLink}}" title="{{.Title}}">
++						{{template "repo/actions/status" (dict "status" .Status)}}
++						<span class="gt-ellipsis">{{.Workflow}}</span>
++						<span class="text light-2 tw-ml-auto">{{.Event}}</span>
++					</a>
++					{{range .Jobs}}
++					<a class="pull-checks-job{{if .Selected}} selected{{end}}" href="{{.Link}}">
++						{{template "repo/actions/status" (dict "status" .Status)}}
++						<span class="gt-ellipsis">{{.Name}}</span>
++						<span class="text light-2 tw-ml-auto">{{.Duration}}</span>
++					</a>
++					{{end}}
++				</div>
++				{{end}}
++			</nav>
++			<div class="pull-checks-main">
++				{{if .HasSelectedJob}}
++					{{template "repo/actions/view_component" .}}
++				{{else}}
++					{{range .SummaryRuns}}
++					<div class="pull-checks-summary">
++						<div class="action-view-header">
++							<div class="action-info-summary">
++								<div class="action-info-summary-title">
++									{{template "repo/actions/status" (dict "status" .Status "size" 20)}}
++									<h2 class="action-info-summary-title-text">{{.Title}}</h2>
++								</div>
++							</div>
++						</div>
++					</div>
++					{{end}}
++				{{end}}
++			</div>
++		</div>
++		{{else}}
++		<div class="ui segment">{{ctx.Locale.Tr "repo.pulls.no_checks"}}</div>
++		{{end}}
++	</div>
++</div>
++{{template "base/footer" .}}
+diff --git a/templates/repo/pulls/tab_menu.tmpl b/templates/repo/pulls/tab_menu.tmpl
+index d5a8d6ed21a6b..719739113a939 100644
+--- a/templates/repo/pulls/tab_menu.tmpl
++++ b/templates/repo/pulls/tab_menu.tmpl
+@@ -10,6 +10,13 @@
+ 			{{ctx.Locale.Tr "repo.pulls.tab_commits"}}
+ 			<span class="ui small label">{{if .NumCommits}}{{.NumCommits}}{{else}}-{{end}}</span>
+ 		</a>
++		{{if and .EnableActions (not .UnitActionsGlobalDisabled) (.Permission.CanRead $.UnitTypeActions)}}
++		<a class="item {{if .PageIsPullChecks}}active{{end}}" href="{{.Issue.Link}}/checks">
++			{{svg "octicon-checklist"}}
++			{{ctx.Locale.Tr "repo.pulls.tab_checks"}}
++			<span class="ui small label">{{if .NumChecks}}{{.NumChecks}}{{else}}-{{end}}</span>
++		</a>
++		{{end}}
+ 		<a class="item {{if .PageIsPullFiles}}active{{end}}" href="{{.Issue.Link}}/files">
+ 			{{svg "octicon-diff"}}
+ 			{{ctx.Locale.Tr "repo.pulls.tab_files"}}
+diff --git a/web_src/css/actions.css b/web_src/css/actions.css
+index b8402f87b2249..1649908825d8d 100644
+--- a/web_src/css/actions.css
++++ b/web_src/css/actions.css
+@@ -199,3 +199,95 @@
+ .ui.vertical.menu.actions-menu .item .label {
+   flex-shrink: 0;
+ }
++
++/* Pull request "Checks" tab */
++.pull-checks {
++  display: flex;
++  gap: 16px;
++  align-items: flex-start;
++}
++
++.pull-checks-sidebar {
++  width: 280px;
++  flex-shrink: 0;
++  position: sticky;
++  top: 12px;
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++}
++
++.pull-checks-run {
++  display: flex;
++  flex-direction: column;
++  /* The jobs are as high and as far apart as the boxes of the job graph */
++  gap: 8px;
++  padding-bottom: 8px;
++  border: 1px solid var(--color-secondary);
++  border-radius: var(--border-radius);
++  overflow: hidden;
++}
++
++.pull-checks-run-title,
++.pull-checks-job,
++.pull-checks-node-head,
++.pull-checks-node-job {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  min-width: 0;
++  color: var(--color-text);
++}
++
++.pull-checks-run-title {
++  padding: 10px;
++}
++
++.pull-checks-job {
++  min-height: 38px;
++  margin-inline: 8px;
++  padding: 0 10px;
++  border-radius: var(--border-radius);
++}
++
++.pull-checks-run-title {
++  font-weight: var(--font-weight-semibold);
++  background: var(--color-box-header);
++  border-bottom: 1px solid var(--color-secondary);
++}
++
++.pull-checks-run-title:hover,
++.pull-checks-job:hover {
++  background: var(--color-hover);
++  color: var(--color-text);
++}
++
++.pull-checks-run-title.selected,
++.pull-checks-job.selected {
++  background: var(--color-active);
++}
++
++.pull-checks-job.selected {
++  font-weight: var(--font-weight-semibold);
++}
++
++.pull-checks-main {
++  flex: 1;
++  min-width: 0;
++}
++
++/* The log of a job in the tab has the padding of the tab, not the extra padding of the Actions page */
++.pull-checks-main .ui.container.fluid.padded {
++  padding-inline: 0;
++}
++
++@media (max-width: 767.98px) {
++  .pull-checks {
++    flex-direction: column;
++  }
++
++  .pull-checks-sidebar {
++    width: 100%;
++    position: static;
++  }
++}
+diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
+index d07186cce6c03..84b1ec296db69 100644
+--- a/web_src/js/components/RepoActionView.vue
++++ b/web_src/js/components/RepoActionView.vue
+@@ -55,6 +55,16 @@ export default {
+       type: String,
+       required: true,
+     },
++    // The pull request "Checks" tab has its own job list.
++    hideJobList: {
++      type: Boolean,
++      default: false,
++    },
++    // The address of the "Checks" tab of a pull request, when the view is part of it. Then the view stays in the tab.
++    checksURL: {
++      type: String,
++      default: '',
++    },
+     locale: {
+       type: Object,
+       required: true,
+@@ -145,7 +155,7 @@ export default {
+     },
+ 
+     displayOtherJobs() {
+-      return this.currentlyViewingMostRecentAttempt;
++      return this.currentlyViewingMostRecentAttempt && !this.hideJobList;
+     },
+ 
+     canApprove() {
+@@ -417,15 +427,36 @@ export default {
+     },
+ 
+     navigateToAttempt(attempt) {
+-      const url = `${this.actionsURL}/runs/${this.runIndex}/jobs/${this.jobIndex}/attempt/${attempt.number}`;
++      const url = this.checksURL ?
++        `${this.checksURL}?run=${this.runIndex}&job=${this.jobIndex}&attempt=${attempt.number}` :
++        `${this.actionsURL}/runs/${this.runIndex}/jobs/${this.jobIndex}/attempt/${attempt.number}`;
+       window.location.href = url;
+     },
+ 
+     navigateToMostRecentAttempt() {
+-      const url = `${this.actionsURL}/runs/${this.runIndex}/jobs/${this.jobIndex}`;
++      const url = this.checksURL ?
++        `${this.checksURL}?run=${this.runIndex}&job=${this.jobIndex}` :
++        `${this.actionsURL}/runs/${this.runIndex}/jobs/${this.jobIndex}`;
+       window.location.href = url;
+     },
+ 
++    // Runs the workflow again from the "Checks" tab, and shows the job there when it is done. The link of the
++    // other pages goes to the page of the run in "Actions".
++    async rerunInChecks(url) {
++      try {
++        const response = await POST(url);
++        if (response.ok) {
++          window.location.href = `${this.checksURL}?run=${this.runIndex}&job=${this.jobIndex}`;
++          return;
++        }
++        const data = await response.json().catch(() => ({}));
++        showErrorToast(data.errorMessage || `server error: ${response.status}`);
++      } catch (error) {
++        console.error('cannot rerun', error);
++        showErrorToast(String(error));
++      }
++    },
++
+     isDone(status) {
+       return ['success', 'skipped', 'failure', 'cancelled'].includes(status);
+     },
+@@ -550,10 +581,10 @@ export default {
+           <button class="ui basic small compact button red" @click="cancelRun()" v-if="canCancel">
+             {{ locale.cancel }}
+           </button>
+-          <button class="ui basic small compact button tw-mr-0 tw-whitespace-nowrap link-action" :data-url="`${run.link}/rerun-failed`" v-if="canRerunFailed">
++          <button class="ui basic small compact button tw-mr-0 tw-whitespace-nowrap" :class="{'link-action': !checksURL}" :data-url="`${run.link}/rerun-failed`" @click="checksURL && rerunInChecks(`${run.link}/rerun-failed`)" v-if="canRerunFailed">
+             {{ locale.rerun_failed }}
+           </button>
+-          <button class="ui basic small compact button tw-mr-0 tw-whitespace-nowrap link-action" :data-url="`${run.link}/rerun`" v-if="canRerun">
++          <button class="ui basic small compact button tw-mr-0 tw-whitespace-nowrap" :class="{'link-action': !checksURL}" :data-url="`${run.link}/rerun`" @click="checksURL && rerunInChecks(`${run.link}/rerun`)" v-if="canRerun">
+             {{ locale.rerun_all }}
+           </button>
+         </div>
+@@ -594,7 +625,7 @@ export default {
+                 <span class="job-brief-name tw-mx-2 gt-ellipsis">{{ job.name }}</span>
+               </div>
+               <span class="job-brief-item-right">
+-                <SvgIcon name="octicon-sync" role="button" :data-tooltip-content="locale.rerun" class="job-brief-rerun tw-mx-3 link-action" :data-url="`${run.link}/jobs/${index}/rerun`" v-if="job.canRerun"/>
++                <SvgIcon name="octicon-sync" role="button" :data-tooltip-content="locale.rerun" class="job-brief-rerun tw-mx-3" :class="{'link-action': !checksURL}" :data-url="`${run.link}/jobs/${index}/rerun`" @click.stop.prevent="checksURL && rerunInChecks(`${run.link}/jobs/${index}/rerun`)" v-if="job.canRerun"/>
+                 <span class="step-summary-duration">{{ job.duration }}</span>
+               </span>
+             </a>
+diff --git a/web_src/js/features/repo-action-view.ts b/web_src/js/features/repo-action-view.ts
+index 0174abef3ad8b..30bbaf322d86a 100644
+--- a/web_src/js/features/repo-action-view.ts
++++ b/web_src/js/features/repo-action-view.ts
+@@ -25,6 +25,8 @@ export async function initRepositoryActionView() {
+     workflowName: el.getAttribute('data-workflow-name'),
+     workflowURL: el.getAttribute('data-workflow-url'),
+     workflowSourceURL: el.getAttribute('data-workflow-source-url'),
++    hideJobList: el.getAttribute('data-hide-job-list') === 'true',
++    checksURL: el.getAttribute('data-checks-url') ?? '',
+     locale: {
+       approve: el.getAttribute('data-locale-approve'),
+       cancel: el.getAttribute('data-locale-cancel'),

@@ -1,0 +1,699 @@
+diff --git a/routers/web/repo/actions/checks.go b/routers/web/repo/actions/checks.go
+index e1f6d275371a8..74981ff5f20c8 100644
+--- a/routers/web/repo/actions/checks.go
++++ b/routers/web/repo/actions/checks.go
+@@ -6,40 +6,369 @@ package actions
+ import (
+ 	"fmt"
+ 	"net/http"
++	"slices"
+ 	"sort"
+ 	"time"
+ 
+ 	actions_model "forgejo.org/models/actions"
+ 	"forgejo.org/models/db"
+ 	"forgejo.org/models/unit"
+ 	"forgejo.org/modules/base"
+ 	"forgejo.org/routers/web/repo"
+ 	app_context "forgejo.org/services/context"
+ )
+ 
+ const tplPullChecks base.TplName = "repo/pulls/checks"
+ 
++// Sizes of the job graph, in pixels.
++const (
++	graphNodeWidth  = 220
++	graphNodeHeight = 38 // a box with one job
++	graphHeadHeight = 34 // the heading of a box with a matrix
++	graphRowHeight  = 38 // a job in a box with a matrix
++	graphCornerSize = 8  // the radius of the corners of a line
++	graphColumnGap  = 64
++	graphRowGap     = 14
++)
++
+ // checkJob is one job of a workflow run on the "Checks" tab.
+ type checkJob struct {
+ 	Name     string
+ 	Status   string
+ 	Duration string
+ 	Link     string
+ 	Selected bool
+ 	// The address to rerun the job, empty when the user cannot
+ 	RerunLink string
+ }
+ 
++// checkGroup is one box in the job graph: one job, or all the jobs of a matrix.
++type checkGroup struct {
++	Name   string
++	Status string
++	Jobs   []*checkJob
++	Matrix bool
++	// Position and height of the box in the job graph. The page places the boxes again to fit its width. It
++	// keeps Y and Height, and takes the column Col to find the new X.
++	X, Y, Height int
++	Col          int
++}
++
++// checkEdge is one line in the job graph, from a box to a box that needs it.
++type checkEdge struct {
++	Path           string
++	X1, Y1, X2, Y2 int // the ends of the line
++	From, To       int // the indexes of the boxes in checkRun.Groups
++	// Where the vertical part of the line is in the space before the box that it goes to, from 0 to 1. The lines to
++	// the same box share it.
++	Lane float64
++}
++
+ // checkRun is one workflow run on the "Checks" tab.
+ type checkRun struct {
+ 	Title       string
+ 	Workflow    string
+ 	Event       string
+ 	Status      string
+ 	Duration    string
+ 	SummaryLink string
+ 	Selected    bool
+ 	Jobs        []*checkJob
++	Groups      []*checkGroup
++	Edges       []*checkEdge
++	Width       int
++	Height      int
++	// The most lines that go to boxes of the same column
++	MaxLanes int
++}
++
++// groupStatus returns the status of a box from the statuses of its jobs.
++func groupStatus(jobs []*checkJob) string {
++	has := make(map[string]bool)
++	for _, job := range jobs {
++		has[job.Status] = true
++	}
++	for _, status := range []string{"failure", "running", "waiting", "blocked", "cancelled", "unknown"} {
++		if has[status] {
++			return status
++		}
++	}
++	if len(has) == 1 && has["skipped"] {
++		return "skipped"
++	}
++	return "success"
++}
++
++// edgePath returns a line from the right side of a box to the left side of another box: across to the lane x,
++// up or down with rounded corners, and across.
++func edgePath(x1, y1, lane, x2, y2 int) string {
++	if y1 == y2 {
++		return fmt.Sprintf("M%d %d H%d", x1, y1, x2)
++	}
++	dy := y2 - y1
++	sign := 1
++	if dy < 0 {
++		sign, dy = -1, -dy
++	}
++	r := min(graphCornerSize, dy/2, lane-x1, x2-lane)
++	return fmt.Sprintf("M%d %d H%d Q%d %d %d %d V%d Q%d %d %d %d H%d",
++		x1, y1, lane-r, lane, y1, lane, y1+sign*r, y2-sign*r, lane, y2, lane+r, y2, x2)
++}
++
++// orderColumns changes the order of the boxes in each column to make the lines cross less and be shorter.
++// A column with many boxes keeps its order.
++func orderColumns(cr *checkRun, columns map[int][]int, direct [][]int, maxColumn int, place func()) {
++	type end struct{ x, y int }
++	cost := func() int {
++		type line struct {
++			from, to int
++			a, b     end
++		}
++		var lines []line
++		total := 0
++		for to, needs := range direct {
++			for _, from := range needs {
++				f, t := cr.Groups[from], cr.Groups[to]
++				l := line{from, to, end{f.X + graphNodeWidth, f.Y + f.Height/2}, end{t.X, t.Y + t.Height/2}}
++				total += max(l.a.y-l.b.y, l.b.y-l.a.y)
++				lines = append(lines, l)
++			}
++		}
++		side := func(p, q, r end) int {
++			v := (q.x-p.x)*(r.y-p.y) - (q.y-p.y)*(r.x-p.x)
++			switch {
++			case v > 0:
++				return 1
++			case v < 0:
++				return -1
++			}
++			return 0
++		}
++		for i, l1 := range lines {
++			for _, l2 := range lines[i+1:] {
++				if l1.from == l2.from || l1.to == l2.to {
++					continue
++				}
++				if side(l1.a, l1.b, l2.a)*side(l1.a, l1.b, l2.b) < 0 && side(l2.a, l2.b, l1.a)*side(l2.a, l2.b, l1.b) < 0 {
++					total += 1000
++				}
++			}
++		}
++		return total
++	}
++
++	for range 3 {
++		for c := 0; c <= maxColumn; c++ {
++			gs := columns[c]
++			if len(gs) < 2 || len(gs) > 6 {
++				continue
++			}
++			best := slices.Clone(gs)
++			bestCost := cost()
++			var permute func(k int)
++			permute = func(k int) {
++				if k == len(gs) {
++					if v := cost(); v < bestCost {
++						bestCost = v
++						copy(best, gs)
++					}
++					return
++				}
++				for i := k; i < len(gs); i++ {
++					gs[k], gs[i] = gs[i], gs[k]
++					place()
++					permute(k + 1)
++					gs[k], gs[i] = gs[i], gs[k]
++				}
++			}
++			permute(0)
++			copy(gs, best)
++			place()
++		}
++	}
++}
++
++// layoutJobGraph puts the jobs in boxes, one box for each job or matrix, puts the boxes in columns by their
++// dependencies, and adds a line for each dependency.
++func layoutJobGraph(cr *checkRun, jobs []*actions_model.ActionRunJob) {
++	groupOf := make(map[actions_model.NamespacedJobIdentifier]int)
++	var groupJobs [][]*actions_model.ActionRunJob
++	for i, job := range jobs {
++		id := job.NamespacedJobID()
++		g, ok := groupOf[id]
++		if !ok {
++			g = len(cr.Groups)
++			groupOf[id] = g
++			cr.Groups = append(cr.Groups, &checkGroup{Name: string(job.JobID)})
++			groupJobs = append(groupJobs, nil)
++		}
++		cr.Groups[g].Jobs = append(cr.Groups[g].Jobs, cr.Jobs[i])
++		groupJobs[g] = append(groupJobs[g], job)
++	}
++	n := len(cr.Groups)
++
++	// The boxes that each box needs, from the needs of all its jobs.
++	needs := make([]map[int]bool, n)
++	for g, group := range cr.Groups {
++		group.Matrix = len(group.Jobs) > 1
++		group.Status = groupStatus(group.Jobs)
++		group.Height = graphNodeHeight
++		if group.Matrix {
++			group.Height = graphHeadHeight + len(group.Jobs)*graphRowHeight
++		}
++		needs[g] = make(map[int]bool)
++		for _, job := range groupJobs[g] {
++			for _, need := range job.NamespacedNeeds() {
++				if other, ok := groupOf[need]; ok && other != g {
++					needs[g][other] = true
++				}
++			}
++		}
++	}
++
++	// reaches tells if box a is needed by box b through other boxes.
++	reachMemo := make(map[[2]int]bool)
++	var reaches func(a, b int, depth int) bool
++	reaches = func(a, b, depth int) bool {
++		if depth > n {
++			return false // a dependency cycle, which a valid workflow does not have
++		}
++		key := [2]int{a, b}
++		if v, ok := reachMemo[key]; ok {
++			return v
++		}
++		result := false
++		for other := range needs[b] {
++			if other == a || reaches(a, other, depth+1) {
++				result = true
++				break
++			}
++		}
++		reachMemo[key] = result
++		return result
++	}
++	// Remove a dependency when it also comes through another box, as the line adds no information.
++	direct := make([][]int, n)
++	for g := range cr.Groups {
++		for need := range needs[g] {
++			implied := false
++			for other := range needs[g] {
++				if other != need && reaches(need, other, 0) {
++					implied = true
++					break
++				}
++			}
++			if !implied {
++				direct[g] = append(direct[g], need)
++			}
++		}
++		sort.Ints(direct[g])
++	}
++
++	// The column of a box is one more than the largest column of the boxes it needs.
++	column := make([]int, n)
++	state := make([]int, n) // 0: not done, 1: in progress, 2: done
++	var columnOf func(g int) int
++	columnOf = func(g int) int {
++		switch state[g] {
++		case 2:
++			return column[g]
++		case 1:
++			return 0 // a dependency cycle, which a valid workflow does not have
++		}
++		state[g] = 1
++		c := 0
++		for _, need := range direct[g] {
++			c = max(c, columnOf(need)+1)
++		}
++		column[g], state[g] = c, 2
++		return c
++	}
++	for g := range cr.Groups {
++		columnOf(g)
++	}
++	// A box that needs no other box goes in the column before the first box that needs it, so that its lines are short.
++	for g := range cr.Groups {
++		if len(direct[g]) > 0 {
++			continue
++		}
++		first := -1
++		for other := range cr.Groups {
++			for _, need := range direct[other] {
++				if need == g && (first < 0 || column[other] < first) {
++					first = column[other]
++				}
++			}
++		}
++		if first > 0 {
++			column[g] = first - 1
++		}
++	}
++
++	// The order of the boxes in each column.
++	columns := make(map[int][]int)
++	maxColumn := 0
++	for g := range cr.Groups {
++		columns[column[g]] = append(columns[column[g]], g)
++		maxColumn = max(maxColumn, column[g])
++	}
++	place := func() {
++		for c, gs := range columns {
++			y := 0
++			for _, g := range gs {
++				cr.Groups[g].Col = c
++				cr.Groups[g].X = c * (graphNodeWidth + graphColumnGap)
++				cr.Groups[g].Y = y
++				y += cr.Groups[g].Height + graphRowGap
++			}
++		}
++	}
++	place()
++	orderColumns(cr, columns, direct, maxColumn, place)
++
++	columnHeight := make(map[int]int)
++	for c, gs := range columns {
++		for _, g := range gs {
++			columnHeight[c] += cr.Groups[g].Height + graphRowGap
++		}
++	}
++	cr.Width = (maxColumn+1)*graphNodeWidth + maxColumn*graphColumnGap
++	for _, h := range columnHeight {
++		cr.Height = max(cr.Height, h-graphRowGap)
++	}
++
++	// Each box that is needed by other boxes gets its own vertical lane in the gap before it, so that lines to
++	// different boxes do not overlap. Lines to the same box share its lane.
++	lane := make([]int, n)
++	laneFraction := make([]float64, n)
++	targets := make(map[int][]int) // column: the boxes in it that need other boxes
++	for g := range cr.Groups {
++		if len(direct[g]) > 0 {
++			targets[column[g]] = append(targets[column[g]], g)
++		}
++	}
++	for _, gs := range targets {
++		sort.Slice(gs, func(a, b int) bool { return cr.Groups[gs[a]].Y < cr.Groups[gs[b]].Y })
++		cr.MaxLanes = max(cr.MaxLanes, len(gs))
++		for i, g := range gs {
++			lane[g] = cr.Groups[g].X - graphColumnGap + graphColumnGap*(i+1)/(len(gs)+1)
++			laneFraction[g] = float64(i+1) / float64(len(gs)+1)
++		}
++	}
++
++	for g, to := range cr.Groups {
++		for _, need := range direct[g] {
++			from := cr.Groups[need]
++			x1, y1 := from.X+graphNodeWidth, from.Y+from.Height/2
++			x2, y2 := to.X, to.Y+to.Height/2
++			cr.Edges = append(cr.Edges, &checkEdge{
++				Path: edgePath(x1, y1, lane[g], x2, y2),
++				X1:   x1, Y1: y1, X2: x2, Y2: y2,
++				From: need, To: g,
++				Lane: laneFraction[g],
++			})
++		}
++	}
+ }
+ 
+ // ViewPullChecks shows the workflow runs of the latest commit of a pull request: the summary of a run with its job
+@@ -123,6 +452,8 @@ func ViewPullChecks(ctx *app_context.Context) {
+ 			}
+ 			cr.Jobs = append(cr.Jobs, cj)
+ 		}
++		layoutJobGraph(cr, jobs)
++
+ 		if run.Index == wantRun {
+ 			selectedRun = cr
+ 		}
+diff --git a/templates/repo/pulls/checks.tmpl b/templates/repo/pulls/checks.tmpl
+index 67b7ead74dac3..c70c79451f347 100644
+--- a/templates/repo/pulls/checks.tmpl
++++ b/templates/repo/pulls/checks.tmpl
+@@ -38,6 +38,31 @@
+ 								</div>
+ 							</div>
+ 						</div>
++						<div class="pull-checks-graph-scroll">
++							<div class="pull-checks-graph pending" data-max-lanes="{{.MaxLanes}}" style="width: {{.Width}}px; height: {{.Height}}px">
++								<svg class="pull-checks-graph-edges" width="{{.Width}}" height="{{.Height}}" aria-hidden="true">
++									{{range .Edges}}<g class="pull-checks-graph-edge" data-from="{{.From}}" data-to="{{.To}}" data-lane="{{.Lane}}"><path d="{{.Path}}"/><circle cx="{{.X1}}" cy="{{.Y1}}" r="3"/><circle cx="{{.X2}}" cy="{{.Y2}}" r="3"/></g>{{end}}
++								</svg>
++								{{range $index, $group := .Groups}}
++								<div class="pull-checks-node{{if .Matrix}} matrix{{end}}" data-group="{{$index}}" data-col="{{.Col}}" style="left: {{.X}}px; top: {{.Y}}px; height: {{.Height}}px">
++									{{if .Matrix}}
++									<div class="pull-checks-node-head">
++										{{template "repo/actions/status" (dict "status" .Status)}}
++										<span class="gt-ellipsis">{{.Name}}</span>
++										<span class="text light-2 tw-ml-auto">{{len .Jobs}}</span>
++									</div>
++									{{end}}
++									{{range .Jobs}}
++									<a class="pull-checks-node-job" href="{{.Link}}">
++										{{template "repo/actions/status" (dict "status" .Status)}}
++										<span class="gt-ellipsis">{{.Name}}</span>
++										<span class="text light-2 tw-ml-auto">{{.Duration}}</span>
++									</a>
++									{{end}}
++								</div>
++								{{end}}
++							</div>
++						</div>
+ 					</div>
+ 					{{end}}
+ 				{{end}}
+diff --git a/web_src/css/actions.css b/web_src/css/actions.css
+index 1649908825d8d..efae8aab684d9 100644
+--- a/web_src/css/actions.css
++++ b/web_src/css/actions.css
+@@ -281,6 +281,112 @@
+   padding-inline: 0;
+ }
+ 
++.pull-checks-graph-scroll {
++  overflow-x: auto;
++  padding: 28px;
++  background: var(--color-body);
++}
++
++.pull-checks-graph {
++  position: relative;
++}
++
++/* The page places the boxes to fit its width, so the graph shows after that. When the page cannot do it, the graph
++   shows after a second with the places that the server gave. */
++.pull-checks-graph.pending {
++  visibility: hidden;
++  animation: pull-checks-graph-show 0s 1s forwards;
++}
++
++@keyframes pull-checks-graph-show {
++  to {
++    visibility: visible;
++  }
++}
++
++.pull-checks-graph-edges {
++  position: absolute;
++  inset: 0;
++  overflow: visible;
++}
++
++.pull-checks-graph-edges path {
++  fill: none;
++  stroke: var(--color-secondary-dark-4);
++  stroke-width: 2;
++}
++
++.pull-checks-graph-edges circle {
++  fill: var(--color-secondary-dark-4);
++}
++
++/* Hover or focus on a box: highlight its lines and the boxes they connect, and dim the others */
++.pull-checks-graph-edge,
++.pull-checks-node {
++  transition: opacity 0.15s;
++}
++
++.pull-checks-graph.highlight .pull-checks-graph-edge:not(.active) {
++  opacity: 0.15;
++}
++
++.pull-checks-graph.highlight .pull-checks-node:not(.active) {
++  opacity: 0.45;
++}
++
++.pull-checks-graph.highlight .pull-checks-graph-edge.active path {
++  stroke: var(--color-primary);
++}
++
++.pull-checks-graph.highlight .pull-checks-graph-edge.active circle {
++  fill: var(--color-primary);
++}
++
++@media (prefers-reduced-motion: reduce) {
++  .pull-checks-graph-edge,
++  .pull-checks-node {
++    transition: none;
++  }
++}
++
++.pull-checks-node {
++  position: absolute;
++  width: 220px;
++  display: flex;
++  flex-direction: column;
++  border: 1px solid var(--color-secondary);
++  border-radius: var(--border-radius);
++  background: var(--color-box-body);
++  overflow: hidden;
++  box-shadow: 0 1px 2px var(--color-shadow);
++}
++
++.pull-checks-node-head,
++.pull-checks-node-job {
++  padding: 0 10px;
++}
++
++.pull-checks-node-head {
++  height: 34px;
++  flex-shrink: 0;
++  font-weight: var(--font-weight-semibold);
++  border-bottom: 1px solid var(--color-secondary);
++  background: var(--color-box-header);
++}
++
++.pull-checks-node-job {
++  flex: 1;
++}
++
++.pull-checks-node.matrix .pull-checks-node-job {
++  flex: 0 0 38px;
++}
++
++.pull-checks-node-job:hover {
++  background: var(--color-hover);
++  color: var(--color-text);
++}
++
+ @media (max-width: 767.98px) {
+   .pull-checks {
+     flex-direction: column;
+diff --git a/web_src/js/features/repo-pull-checks.js b/web_src/js/features/repo-pull-checks.js
+new file mode 100644
+index 0000000000000..11225002ac4d0
+--- /dev/null
++++ b/web_src/js/features/repo-pull-checks.js
+@@ -0,0 +1,137 @@
++
++const MIN_BOX_WIDTH = 200;
++const MAX_BOX_WIDTH = 320;
++const MIN_GAP = 64;
++const MAX_GAP = 200;
++const LANE_SPACING = 10; // the smallest space between two lines in the gap before a box, in pixels
++const CORNER = 8;
++
++// A line from the right side of a box to the left side of another: across to the lane, up or down with rounded
++// corners, and across.
++function edgePath(x1, y1, lane, x2, y2) {
++  if (y1 === y2) return `M${x1} ${y1} H${x2}`;
++  const sign = y2 > y1 ? 1 : -1;
++  const r = Math.min(CORNER, Math.abs(y2 - y1) / 2, lane - x1, x2 - lane);
++  return `M${x1} ${y1} H${lane - r} Q${lane} ${y1} ${lane} ${y1 + sign * r} V${y2 - sign * r} Q${lane} ${y2} ${lane + r} ${y2} H${x2}`;
++}
++
++// Places the boxes of a job graph to fit the width that the page has, and draws the lines again. The boxes and the
++// gaps between the columns grow to use the width. When the width is too small, they stay at their smallest and the
++// graph scrolls.
++function layoutGraph(graph) {
++  const scroll = graph.closest('.pull-checks-graph-scroll');
++  const nodes = [...graph.querySelectorAll('.pull-checks-node')];
++  if (!scroll || nodes.length === 0) return;
++  const style = getComputedStyle(scroll);
++  const available = scroll.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
++  const columns = Math.max(...nodes.map((node) => Number(node.getAttribute('data-col')))) + 1;
++
++  const maxLanes = Number(graph.getAttribute('data-max-lanes')) || 1;
++  const baseGap = Math.max(MIN_GAP, LANE_SPACING * (maxLanes + 1));
++  let width = MIN_BOX_WIDTH;
++  let gap = baseGap;
++  let extra = available - (columns * width + (columns - 1) * gap);
++  if (extra > 0) {
++    // First the boxes get wider, then the gaps
++    const growWidth = Math.min(extra / columns, MAX_BOX_WIDTH - MIN_BOX_WIDTH);
++    width += growWidth;
++    extra -= growWidth * columns;
++    if (columns > 1) {
++      const growGap = Math.min(extra / (columns - 1), MAX_GAP - baseGap);
++      gap += growGap;
++      extra -= growGap * (columns - 1);
++    }
++  } else {
++    extra = 0;
++  }
++  const total = columns * width + (columns - 1) * gap;
++
++  graph.style.width = `${total}px`;
++  graph.style.marginLeft = `${extra / 2}px`;
++  graph.querySelector('svg').setAttribute('width', String(total));
++
++  const boxes = new Map();
++  for (const node of nodes) {
++    const x = Number(node.getAttribute('data-col')) * (width + gap);
++    node.style.left = `${x}px`;
++    node.style.width = `${width}px`;
++    boxes.set(node.getAttribute('data-group'), {x, y: parseFloat(node.style.top) + parseFloat(node.style.height) / 2});
++  }
++  for (const edge of graph.querySelectorAll('.pull-checks-graph-edge')) {
++    const from = boxes.get(edge.getAttribute('data-from'));
++    const to = boxes.get(edge.getAttribute('data-to'));
++    if (!from || !to) continue;
++    const x1 = from.x + width;
++    const lane = to.x - gap + gap * Number(edge.getAttribute('data-lane'));
++    edge.querySelector('path').setAttribute('d', edgePath(x1, from.y, lane, to.x, to.y));
++    const [start, end] = edge.querySelectorAll('circle');
++    start.setAttribute('cx', String(x1));
++    start.setAttribute('cy', String(from.y));
++    end.setAttribute('cx', String(to.x));
++    end.setAttribute('cy', String(to.y));
++  }
++  graph.classList.remove('pending');
++}
++
++// Highlights the lines and boxes that are connected to the box under the pointer or with the focus, in the job graph
++// of the pull request "Checks" tab.
++function initGraph(graph) {
++  const nodes = graph.querySelectorAll('.pull-checks-node');
++  const edges = graph.querySelectorAll('.pull-checks-graph-edge');
++  let current = null;
++
++  const highlight = (group) => {
++    if (group === current) return;
++    current = group;
++    if (group === null) {
++      graph.classList.remove('highlight');
++      for (const el of graph.querySelectorAll('.active')) el.classList.remove('active');
++      return;
++    }
++    const linked = new Set([group]);
++    for (const edge of edges) {
++      const from = edge.getAttribute('data-from');
++      const to = edge.getAttribute('data-to');
++      const active = from === group || to === group;
++      edge.classList.toggle('active', active);
++      if (active) {
++        linked.add(from);
++        linked.add(to);
++      }
++    }
++    for (const node of nodes) {
++      node.classList.toggle('active', linked.has(node.getAttribute('data-group')));
++    }
++    graph.classList.add('highlight');
++  };
++  const groupAt = (target) => target?.closest?.('.pull-checks-node')?.getAttribute('data-group') ?? null;
++
++  // The box under the pointer, or no box over empty space and lines
++  graph.addEventListener('pointerover', (e) => highlight(groupAt(e.target)));
++  graph.addEventListener('pointerleave', () => highlight(null));
++  // The box with the keyboard focus. A click also gives focus, but that must not keep the highlight.
++  graph.addEventListener('focusin', (e) => {
++    if (e.target.matches(':focus-visible')) highlight(groupAt(e.target));
++  });
++  graph.addEventListener('focusout', (e) => {
++    highlight(e.relatedTarget?.matches?.(':focus-visible') ? groupAt(e.relatedTarget) : null);
++  });
++}
++
++// Fits a job graph to the width of its panel, also when the window changes size, and adds the highlight of the
++// connected boxes
++function setupGraph(graph) {
++  let frame = 0;
++  const update = () => {
++    cancelAnimationFrame(frame);
++    frame = requestAnimationFrame(() => layoutGraph(graph));
++  };
++  layoutGraph(graph);
++  const scroll = graph.closest('.pull-checks-graph-scroll');
++  if (scroll && typeof ResizeObserver !== 'undefined') new ResizeObserver(update).observe(scroll);
++  initGraph(graph);
++}
++
++export function initRepoPullChecks() {
++  for (const graph of document.querySelectorAll('.pull-checks-graph')) setupGraph(graph);
++}
+diff --git a/web_src/js/index.js b/web_src/js/index.js
+index 0d3dd0843fb52..6630200e8b145 100644
+--- a/web_src/js/index.js
++++ b/web_src/js/index.js
+@@ -75,6 +75,7 @@ import {initRepoCommentForm, initRepository} from './features/repo-legacy.js';
+ import {initCopyContent} from './features/copycontent.js';
+ import {initCaptcha} from './features/captcha.js';
+ import {initRepositoryActionView} from './features/repo-action-view.ts';
++import {initRepoPullChecks} from './features/repo-pull-checks.js';
+ import {initGlobalTooltips} from './modules/tippy.js';
+ import {initDropdowns} from './modules/dropdown.ts';
+ import {initGiteaFomantic} from './modules/fomantic.js';
+@@ -179,6 +180,7 @@ onDomReady(() => {
+   initRepoWikiForm();
+   initRepository();
+   initRepositoryActionView();
++  initRepoPullChecks();
+   initRepositorySearch();
+   initRepoContributors();
+   initRepoCodeFrequency();

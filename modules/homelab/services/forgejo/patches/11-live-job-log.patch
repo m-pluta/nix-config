@@ -1,0 +1,611 @@
+diff --git a/models/actions/run.go b/models/actions/run.go
+index f72a08a7ccd93..e31fb94115aad 100644
+--- a/models/actions/run.go
++++ b/models/actions/run.go
+@@ -14,6 +14,7 @@ import (
+ 	"forgejo.org/models/db"
+ 	repo_model "forgejo.org/models/repo"
+ 	user_model "forgejo.org/models/user"
++	"forgejo.org/modules/actionslive"
+ 	"forgejo.org/modules/cache"
+ 	"forgejo.org/modules/git"
+ 	"forgejo.org/modules/json"
+@@ -464,6 +465,7 @@ func InsertRunJobs(ctx context.Context, run *ActionRun, jobs []*ActionRunJob) er
+ 				return err
+ 			}
+ 		}
++		actionslive.Publish(run.RepoID, actionslive.Event{RunID: run.ID})
+ 
+ 		// if there is a job in the waiting status, increase tasks version.
+ 		if hasWaiting {
+@@ -572,6 +574,8 @@ func UpdateRun(ctx context.Context, run *ActionRun, cols ...string) error {
+ 		return ErrActionRunOutOfDate
+ 	}
+ 
++	actionslive.Publish(run.RepoID, actionslive.Event{RunID: run.ID})
++
+ 	if len(cols) == 0 /* AllCols() */ || slices.Contains(cols, "status") {
+ 		clearRepoRunCountCache(ctx, run.RepoID)
+ 	}
+diff --git a/models/actions/run_job.go b/models/actions/run_job.go
+index 7bd6b4a39024f..680777b62eabe 100644
+--- a/models/actions/run_job.go
++++ b/models/actions/run_job.go
+@@ -11,6 +11,7 @@ import (
+ 	"time"
+ 
+ 	"forgejo.org/models/db"
++	"forgejo.org/modules/actionslive"
+ 	"forgejo.org/modules/container"
+ 	"forgejo.org/modules/timeutil"
+ 	"forgejo.org/modules/util"
+@@ -288,6 +289,9 @@ func UpdateRunJobWithoutNotification(ctx context.Context, job *ActionRunJob, con
+ 	if err != nil {
+ 		return 0, err
+ 	}
++	if affected != 0 {
++		actionslive.Publish(job.RepoID, actionslive.Event{RunID: job.RunID, JobID: job.ID})
++	}
+ 
+ 	if affected == 0 || (!slices.Contains(cols, "status") && job.Status == 0) {
+ 		return affected, nil
+diff --git a/modules/web/handler.go b/modules/web/handler.go
+index e3f0b029fdd98..57d9bbeccc023 100644
+--- a/modules/web/handler.go
++++ b/modules/web/handler.go
+@@ -4,8 +4,10 @@
+ package web
+ 
+ import (
++	"bufio"
+ 	goctx "context"
+ 	"fmt"
++	"net"
+ 	"net/http"
+ 	"reflect"
+ 
+@@ -43,6 +45,16 @@ func (r *responseWriter) Write(bytes []byte) (int, error) {
+ 	return r.respWriter.Write(bytes)
+ }
+ 
++// Unwrap gives the response writer that this one wraps, so that http.ResponseController finds its methods.
++func (r *responseWriter) Unwrap() http.ResponseWriter {
++	return r.respWriter
++}
++
++// Hijack lets a handler take over the connection, for a WebSocket.
++func (r *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
++	return http.NewResponseController(r.respWriter).Hijack()
++}
++
+ func (r *responseWriter) WriteHeader(statusCode int) {
+ 	r.status = statusCode
+ 	r.respWriter.WriteHeader(statusCode)
+diff --git a/routers/api/actions/runner/runner.go b/routers/api/actions/runner/runner.go
+index b57f0729a1959..020cea07074a0 100644
+--- a/routers/api/actions/runner/runner.go
++++ b/routers/api/actions/runner/runner.go
+@@ -13,6 +13,7 @@ import (
+ 	repo_model "forgejo.org/models/repo"
+ 	user_model "forgejo.org/models/user"
+ 	"forgejo.org/modules/actions"
++	"forgejo.org/modules/actionslive"
+ 	"forgejo.org/modules/log"
+ 	"forgejo.org/modules/sync"
+ 	"forgejo.org/modules/util"
+@@ -379,6 +380,7 @@ func (*Service) UpdateLog(
+ 
+ 		res.Msg.AckIndex = task.LogLength
+ 		updateTaskColumns = append(updateTaskColumns, "log_indexes", "log_length", "log_size")
++		actionslive.Publish(task.RepoID, actionslive.Event{JobID: task.JobID, Log: true})
+ 	} else {
+ 		res.Msg.AckIndex = ack
+ 	}
+diff --git a/routers/common/middleware.go b/routers/common/middleware.go
+index 5c8283e247e10..24fcd4222efd2 100644
+--- a/routers/common/middleware.go
++++ b/routers/common/middleware.go
+@@ -23,6 +23,13 @@ import (
+ 
+ // ProtocolMiddlewares returns HTTP protocol related middlewares, and it provides a global panic recovery
+ func ProtocolMiddlewares() (handlers []any) {
++	// keep the response writer of the server, for the handlers that take over the connection
++	handlers = append(handlers, func(next http.Handler) http.Handler {
++		return http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
++			next.ServeHTTP(resp, req.WithContext(context.WithRawResponseWriter(req.Context(), resp)))
++		})
++	})
++
+ 	// first, normalize the URL path
+ 	handlers = append(handlers, stripSlashesMiddleware)
+ 
+diff --git a/routers/web/repo/actions/live.go b/routers/web/repo/actions/live.go
+new file mode 100644
+index 0000000000000..5d9d3a909c997
+--- /dev/null
++++ b/routers/web/repo/actions/live.go
+@@ -0,0 +1,143 @@
++// Copyright 2026 The Forgejo Authors. All rights reserved.
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++package actions
++
++import (
++	"bufio"
++	"fmt"
++	"net"
++	"net/http"
++	"strings"
++	"time"
++
++	"forgejo.org/modules/actionslive"
++	"forgejo.org/modules/graceful"
++	"forgejo.org/modules/json"
++	"forgejo.org/modules/log"
++	"forgejo.org/modules/websocket"
++	app_context "forgejo.org/services/context"
++)
++
++const (
++	// The time between two pings. A page that does not answer is gone.
++	livePingTime = 30 * time.Second
++	liveReadTime = 90 * time.Second
++)
++
++// liveMessage is what a page receives when a run or a job of the repository changed.
++type liveMessage struct {
++	Events []actionslive.Event `json:"events"`
++}
++
++// Live keeps a WebSocket open to a page and sends it a message each time a run or a job of the repository
++// changes. The page asks for the new state by itself.
++func Live(ctx *app_context.Context) {
++	sub := actionslive.Subscribe(ctx.Repo.Repository.ID)
++	if sub == nil {
++		ctx.Error(http.StatusServiceUnavailable, "too many open pages")
++		return
++	}
++	defer sub.Close()
++
++	conn, err := websocket.Upgrade(ctx.Resp, ctx.Req, func() (net.Conn, *bufio.ReadWriter, error) {
++		return hijackLiveConnection(ctx)
++	})
++	if err != nil {
++		log.Debug("Cannot open the live connection: %v", err)
++		return
++	}
++	defer conn.Close()
++
++	// The page answers each ping, so it is gone when it sends nothing for this time.
++	conn.SetIdleTimeout(liveReadTime)
++
++	done := make(chan struct{})
++	// The page does not send anything we use, but reading is how we find out that it went away.
++	go func() {
++		defer close(done)
++		for {
++			if _, err := conn.ReadText(); err != nil {
++				return
++			}
++		}
++	}()
++
++	// Send a ping on a timer so that the connection stays open through proxies, and a lost page is noticed.
++	events := make(chan []actionslive.Event)
++	go func() {
++		defer close(events)
++		for {
++			batch := sub.Next(done)
++			if batch == nil {
++				return
++			}
++			select {
++			case events <- batch:
++			case <-done:
++				return
++			}
++		}
++	}()
++
++	shutdown := graceful.GetManager().ShutdownContext()
++	ping := time.NewTicker(livePingTime)
++	defer ping.Stop()
++	for {
++		select {
++		case batch, ok := <-events:
++			if !ok {
++				return
++			}
++			message, err := json.Marshal(liveMessage{Events: batch})
++			if err != nil {
++				log.Error("Cannot encode the live message: %v", err)
++				return
++			}
++			if err := conn.WriteText(message); err != nil {
++				return
++			}
++		case <-ping.C:
++			if err := conn.WritePing(); err != nil {
++				return
++			}
++		case <-done:
++			return
++		case <-shutdown.Done():
++			_ = conn.WriteClose(1001)
++			return
++		}
++	}
++}
++
++// hijackLiveConnection takes over the connection of the request. It asks the response writer of the context first.
++// When a wrapper in the way cannot give the connection, it asks the writer that the server gave.
++func hijackLiveConnection(ctx *app_context.Context) (net.Conn, *bufio.ReadWriter, error) {
++	conn, rw, err := http.NewResponseController(ctx.Resp).Hijack()
++	if err == nil {
++		return conn, rw, nil
++	}
++	raw := app_context.RawResponseWriter(ctx.Req.Context())
++	if raw == nil {
++		return nil, nil, fmt.Errorf("%w (writers: %s)", err, describeWriters(ctx.Resp))
++	}
++	conn, rw, rawErr := http.NewResponseController(raw).Hijack()
++	if rawErr != nil {
++		return nil, nil, fmt.Errorf("%w (writers: %s; server writer: %s)", rawErr, describeWriters(ctx.Resp), describeWriters(raw))
++	}
++	return conn, rw, nil
++}
++
++// describeWriters lists the types of a response writer and of the writers that it wraps.
++func describeWriters(w http.ResponseWriter) string {
++	var types []string
++	for w != nil {
++		types = append(types, fmt.Sprintf("%T", w))
++		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
++		if !ok {
++			break
++		}
++		w = unwrapper.Unwrap()
++	}
++	return strings.Join(types, " > ")
++}
+diff --git a/routers/web/web.go b/routers/web/web.go
+index cef40eecb64f2..96fff5e8907f4 100644
+--- a/routers/web/web.go
++++ b/routers/web/web.go
+@@ -1631,6 +1631,7 @@ func registerRoutes(m *web.Route) {
+ 			m.Post("/disable", reqRepoAdmin, actions.DisableWorkflowFile)
+ 			m.Post("/enable", reqRepoAdmin, actions.EnableWorkflowFile)
+ 			m.Post("/manual", reqRepoActionsWriter, actions.ManualRunWorkflow)
++			m.Get("/live", actions.Live)
+ 
+ 			m.Group("/runs", func() {
+ 				m.Get("/latest", actions.ViewLatest)
+diff --git a/services/context/response.go b/services/context/response.go
+index 8fc631e6718bd..347fdaba9a24f 100644
+--- a/services/context/response.go
++++ b/services/context/response.go
+@@ -4,11 +4,28 @@
+ package context
+ 
+ import (
++	"bufio"
++	"context"
++	"net"
+ 	"net/http"
+ 
+ 	web_types "forgejo.org/modules/web/types"
+ )
+ 
++type rawResponseWriterKey struct{}
++
++// WithRawResponseWriter keeps the response writer that the server gave to the first handler of a request, before the
++// wrappers of Forgejo, so that a handler can take over the connection for a WebSocket.
++func WithRawResponseWriter(ctx context.Context, w http.ResponseWriter) context.Context {
++	return context.WithValue(ctx, rawResponseWriterKey{}, w)
++}
++
++// RawResponseWriter returns the response writer from WithRawResponseWriter, or nil.
++func RawResponseWriter(ctx context.Context) http.ResponseWriter {
++	w, _ := ctx.Value(rawResponseWriterKey{}).(http.ResponseWriter)
++	return w
++}
++
+ // ResponseWriter represents a response writer for HTTP
+ type ResponseWriter interface {
+ 	http.ResponseWriter
+@@ -51,6 +68,16 @@ func (r *Response) Write(bs []byte) (int, error) {
+ 	return size, nil
+ }
+ 
++// Unwrap gives the response writer that this one wraps, so that http.ResponseController finds its methods.
++func (r *Response) Unwrap() http.ResponseWriter {
++	return r.ResponseWriter
++}
++
++// Hijack lets a handler take over the connection, for a WebSocket.
++func (r *Response) Hijack() (net.Conn, *bufio.ReadWriter, error) {
++	return http.NewResponseController(r.ResponseWriter).Hijack()
++}
++
+ func (r *Response) Status() int {
+ 	return r.status
+ }
+diff --git a/templates/repo/pulls/checks.tmpl b/templates/repo/pulls/checks.tmpl
+index b8dcf2ff79a8a..09ff722fab025 100644
+--- a/templates/repo/pulls/checks.tmpl
++++ b/templates/repo/pulls/checks.tmpl
+@@ -5,7 +5,7 @@
+ 		{{template "repo/issue/view_title" .}}
+ 		{{template "repo/pulls/tab_menu" .}}
+ 		{{if .CheckRuns}}
+-		<div class="pull-checks">
++		<div class="pull-checks" data-actions-url="{{.RepoLink}}/actions">
+ 			<nav class="pull-checks-sidebar">
+ 				{{range .CheckRuns}}
+ 				<div class="pull-checks-run">
+diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
+index 38f8cd2550430..f75db77711a52 100644
+--- a/web_src/js/components/RepoActionView.vue
++++ b/web_src/js/components/RepoActionView.vue
+@@ -6,6 +6,7 @@ import {toggleElem} from '../utils/dom.js';
+ import {GET, POST, DELETE} from '../modules/fetch.js';
+ import {initMarkupContent} from '../markup/content.js';
+ import {showErrorToast} from '../modules/toast.js';
++import {watchActions} from '../modules/actions-live.js';
+ import {formatDuration} from '../utils/duration.js';
+ 
+ export default {
+@@ -79,13 +80,16 @@ export default {
+       renderedSummaries: '',
+       initialLoadComplete: false,
+       needLoadingWithLogCursors: null,
+-      intervalID: null,
++      // The live connection, while the job is running. The server tells when the job changed.
++      liveWatch: null,
+       // The time in milliseconds of the last load of the job, and the time now. The durations of what runs count up
+       // from the seconds that the server sent at the last load, with the clock of the page. The clock only runs
+       // while the job runs.
+       loadedAt: Date.now(),
+       now: Date.now(),
+       clockID: null,
++      // The list of artifacts is fetched again when this is true. A change of the log alone does not change it.
++      artifactsStale: true,
+       lineNumberOffset: [],
+       currentJobStepsStates: [],
+       artifacts: [],
+@@ -267,16 +271,23 @@ export default {
+   },
+ 
+   unmounted() {
+-    // clear the interval timer when the component is unmounted
++    // close the live connection when the component is unmounted
+     // even our page is rendered once, not spa style
+-    if (this.intervalID) {
+-      clearInterval(this.intervalID);
+-      this.intervalID = null;
+-    }
++    this.stopLive();
+     this.stopClock();
+   },
+ 
+   methods: {
++    // The server tells that something changed in the repository. events is null after a new connection.
++    onLiveChange(events) {
++      const jobID = this.run.jobs?.[Number(this.jobIndex)]?.id;
++      // New lines in the log of another job do not change this page
++      if (events && jobID && events.every((event) => event.log && event.job !== jobID)) return;
++      // Artifacts can only change with the status of a job
++      if (!events || events.some((event) => !event.log)) this.artifactsStale = true;
++      this.loadJob();
++    },
++
+     // Shows the seconds of the running step or job, as many as now, from the seconds of the last load
+     liveDuration(item) {
+       if (!item.running) return item.duration;
+@@ -297,6 +308,13 @@ export default {
+       this.clockID = null;
+     },
+ 
++    stopLive() {
++      if (this.liveWatch) {
++        this.liveWatch.close();
++        this.liveWatch = null;
++      }
++    },
++
+     // show/hide the step logs for a step
+     toggleStepLogs(idx) {
+       this.currentJobStepsStates[idx].expanded = !this.currentJobStepsStates[idx].expanded;
+@@ -345,6 +363,7 @@ export default {
+     async deleteArtifact(name) {
+       if (!window.confirm(this.locale.confirmDeleteArtifact.replace('%s', name))) return;
+       await DELETE(`${this.run.link}/artifacts/${name}`);
++      this.artifactsStale = true;
+       await this.loadJob();
+     },
+ 
+@@ -396,9 +415,12 @@ export default {
+               // but just in case, we'll ensure initializationData can only be used once and go to the network on retry
+               initializationData = undefined;
+             } else {
++              const fetchArtifacts = this.artifactsStale;
++              this.artifactsStale = false;
+               [job, artifacts] = await Promise.all([
+                 this.fetchJob(myLoadingLogCursors),
+-                this.fetchArtifacts(), // refresh artifacts if upload-artifact step done
++                // refresh artifacts if upload-artifact step done, but not for new lines of the log
++                fetchArtifacts ? this.fetchArtifacts() : {artifacts: this.artifacts},
+               ]);
+             }
+           } catch (err) {
+@@ -452,13 +474,10 @@ export default {
+         }
+ 
+         if (this.run.done) {
+-          if (this.intervalID) {
+-            clearInterval(this.intervalID);
+-            this.intervalID = null;
+-          }
++          this.stopLive();
+         } else if (isInitializing) {
+-          // Begin refresh interval since we know this job isn't done.
+-          this.intervalID = setInterval(this.loadJob, 1000);
++          // The job is not done, so listen for its changes. The server sends a message when the job or its log changes.
++          this.liveWatch = watchActions(this.actionsURL, (events) => this.onLiveChange(events));
+         }
+       } finally {
+         this.loading = false;
+@@ -590,7 +609,7 @@ export default {
+ };
+ </script>
+ <template>
+-  <div class="ui container fluid padded action-view-container" :class="{ 'interval-pending': intervalID }">
++  <div class="ui container fluid padded action-view-container" :class="{ 'interval-pending': liveWatch }">
+     <div class="action-view-header job-out-of-date-warning" v-if="!currentlyViewingMostRecentAttempt">
+       <div class="ui warning message">
+         <!-- eslint-disable-next-line vue/no-v-html -->
+diff --git a/web_src/js/features/repo-pull-checks.js b/web_src/js/features/repo-pull-checks.js
+index 78a0ea00588dc..8c63f7e834bca 100644
+--- a/web_src/js/features/repo-pull-checks.js
++++ b/web_src/js/features/repo-pull-checks.js
+@@ -1,7 +1,11 @@
+-import {POST} from '../modules/fetch.js';
++import {GET, POST} from '../modules/fetch.js';
+ import {showErrorToast} from '../modules/toast.js';
++import {watchActions} from '../modules/actions-live.js';
+ import {formatDuration} from '../utils/duration.js';
+ 
++// The shortest time between two fetches of the Checks tab, in milliseconds
++const MIN_REFRESH_INTERVAL = 2000;
++
+ const MIN_BOX_WIDTH = 200;
+ const MAX_BOX_WIDTH = 320;
+ const MIN_GAP = 64;
+@@ -135,6 +139,68 @@ function setupGraph(graph) {
+   initGraph(graph);
+ }
+ 
++// Replaces an element of the page with the same element of a newer copy of the page, when it changed.
++function swapPart(root, newRoot, selector) {
++  const current = root.querySelector(selector);
++  const next = newRoot.querySelector(selector);
++  if (!current || !next || current.innerHTML === next.innerHTML) return;
++  current.replaceWith(next);
++  for (const graph of next.querySelectorAll('.pull-checks-graph')) setupGraph(graph);
++}
++
++// Shows the new state of the runs when the server tells that a run or a job changed.
++function watchChecks(root) {
++  const actionsURL = root.getAttribute('data-actions-url');
++  if (!actionsURL) return;
++  let loading = false;
++  let again = false;
++  let timer = null;
++  let lastStart = 0;
++
++  const refresh = async () => {
++    if (loading) {
++      again = true;
++      return;
++    }
++    loading = true;
++    lastStart = Date.now();
++    try {
++      do {
++        again = false;
++        // Ask for the run that is shown, so that a new failed run does not change the shown run.
++        const summary = root.querySelector('.pull-checks-summary');
++        const selected = root.querySelector('.pull-checks-run-title.selected');
++        const url = summary && selected ? selected.href : window.location.href;
++        const response = await GET(url);
++        if (!response.ok) break;
++        const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
++        const newRoot = doc.querySelector('.pull-checks');
++        if (!newRoot) break;
++        swapPart(root, newRoot, '.pull-checks-sidebar');
++        // The log of a job is a Vue component that updates itself.
++        if (summary) swapPart(root, newRoot, '.pull-checks-main');
++      } while (again);
++    } catch (error) {
++      console.error('cannot refresh the checks', error);
++    } finally {
++      loading = false;
++    }
++  };
++  // Fetch at most once in a few seconds, however many changes happen
++  const schedule = () => {
++    if (timer) return;
++    timer = setTimeout(() => {
++      timer = null;
++      void refresh();
++    }, Math.max(0, lastStart + MIN_REFRESH_INTERVAL - Date.now()));
++  };
++  watchActions(actionsURL, (events) => {
++    // New lines in a log do not change what this page shows
++    if (events?.every((event) => event.log)) return;
++    schedule();
++  });
++}
++
+ // Counts up the time of the runs and jobs that run. The server gives the seconds at the time it made the page in
+ // data-timer-seconds, and the page counts from there with its own clock, so it needs no message from the server.
+ function startTimers() {
+@@ -182,4 +248,5 @@ export function initRepoPullChecks() {
+   const root = document.querySelector('.pull-checks');
+   if (root) initRunActions(root);
+   for (const graph of document.querySelectorAll('.pull-checks-graph')) setupGraph(graph);
++  if (root) watchChecks(root);
+ }
+diff --git a/web_src/js/modules/actions-live.js b/web_src/js/modules/actions-live.js
+new file mode 100644
+index 0000000000000..d2775e3c3344e
+--- /dev/null
++++ b/web_src/js/modules/actions-live.js
+@@ -0,0 +1,47 @@
++// Tells a page when a run or a job of a repository changed, by a WebSocket that the server keeps open.
++// The page asks for the new state when it gets the call. This does not poll: nothing is sent unless something changed.
++//
++// onChange(events) is called with the list of events, or with null after a new connection, because the page could have
++// missed events while it had no connection.
++export function watchActions(actionsURL, onChange) {
++  const handle = {socket: null, timer: null, closed: false, attempt: 0, opened: false};
++  if (typeof WebSocket === 'undefined') return {close() {}};
++
++  const open = () => {
++    if (handle.closed) return;
++    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
++    const socket = new WebSocket(`${scheme}//${window.location.host}${actionsURL}/live`);
++    handle.socket = socket;
++
++    socket.addEventListener('open', () => {
++      handle.attempt = 0;
++      // The first connection is made with a page that is up to date.
++      if (handle.opened) onChange(null);
++      handle.opened = true;
++    });
++    socket.addEventListener('message', (event) => {
++      try {
++        onChange(JSON.parse(event.data).events ?? []);
++      } catch (error) {
++        console.error('bad message from the live connection', error);
++      }
++    });
++    socket.addEventListener('close', () => {
++      handle.socket = null;
++      if (handle.closed) return;
++      // Connect again after a longer wait each time that it fails: 1s, 2s, 4s ... 30s
++      const wait = Math.min(1000 * 2 ** handle.attempt, 30000);
++      handle.attempt++;
++      handle.timer = setTimeout(open, wait);
++    });
++  };
++  open();
++
++  return {
++    close() {
++      handle.closed = true;
++      clearTimeout(handle.timer);
++      handle.socket?.close();
++    },
++  };
++}

@@ -1,0 +1,232 @@
+diff --git a/options/locale/locale_en-US.ini b/options/locale/locale_en-US.ini
+index 2643adf007685..e898b0cddf8d8 100644
+--- a/options/locale/locale_en-US.ini
++++ b/options/locale/locale_en-US.ini
+@@ -1738,6 +1738,7 @@ pulls.create = Create pull request
+ pulls.change_target_branch_at = `changed target branch from <b>%s</b> to <b>%s</b> %s`
+ pulls.tab_conversation = Conversation
+ pulls.tab_commits = Commits
++pulls.checks_rerun_failed = Re-run failed jobs
+ pulls.tab_files = Files changed
+ pulls.reopen_to_merge = Please reopen this pull request to perform a merge.
+ pulls.cant_reopen_deleted_branch = This pull request cannot be reopened because the branch was deleted.
+diff --git a/options/locale_next/locale_en-US.json b/options/locale_next/locale_en-US.json
+index ee54ff62f860e..3bc694d9efd7a 100644
+--- a/options/locale_next/locale_en-US.json
++++ b/options/locale_next/locale_en-US.json
+@@ -1029,6 +1029,7 @@
+ 	"actions.workflow.pre_execution_error": "Workflow was not executed due to an error that blocked the execution attempt.",
+ 	"actions.workflow.rerun_impossible": "The workflow cannot be rerun.",
+ 	"actions.workflow.job_rerun_impossible": "The job cannot be rerun.",
++	"actions.workflow.rerun_no_failed_jobs": "The workflow has no failed jobs.",
+ 	"actions.workflow.pre_execution_warning": "Workflow warnings:",
+ 	"actions.workflow.permissions_warning": "Job <code>%[1]s</code> or its workflow has a <code>permissions</code> field, which is not supported in Forgejo and will be ignored. Use <a href=\"%[2]s\">Authorized Integrations</a> to grant capabilities to this job instead.",
+ 	"actions.secrets.creation.value_description": "The value of a secret can be any text. Special characters are retained. CRLF (Windows-style line breaks) is automatically converted to LF. Encode the value with Base64 if linebreaks should be retained.",
+diff --git a/routers/web/repo/actions/view.go b/routers/web/repo/actions/view.go
+index 9c1b2100c56c8..b950fd759bfd0 100644
+--- a/routers/web/repo/actions/view.go
++++ b/routers/web/repo/actions/view.go
+@@ -580,6 +580,38 @@ func Rerun(ctx *app_context.Context) {
+ 	ctx.JSON(http.StatusOK, &redirectObject{Redirect: redirectURL})
+ }
+ 
++// RerunFailed reruns the failed and cancelled jobs of a run, and the jobs that need them.
++func RerunFailed(ctx *app_context.Context) {
++	run, err := actions_model.GetRunByIndex(ctx, ctx.Repo.Repository.ID, ctx.ParamsInt64("run"))
++	if err != nil {
++		ctx.Error(http.StatusInternalServerError, err.Error())
++		return
++	}
++
++	rerunJobs, err := actions_service.RerunFailedJobs(ctx, run)
++	if err != nil {
++		switch {
++		case errors.Is(err, actions_service.ErrRerunWorkflowInvalid),
++			errors.Is(err, actions_service.ErrRerunWorkflowStillRunning):
++			ctx.JSONError(ctx.Locale.Tr("actions.workflow.rerun_impossible"))
++		case errors.Is(err, actions_service.ErrRerunWorkflowDisabled):
++			ctx.JSONError(ctx.Locale.Tr("actions.workflow.disabled"))
++		case errors.Is(err, actions_service.ErrRerunNoFailedJobs):
++			ctx.JSONError(ctx.Locale.Tr("actions.workflow.rerun_no_failed_jobs"))
++		default:
++			ctx.Error(http.StatusInternalServerError, err.Error())
++		}
++		return
++	}
++
++	redirectURL, err := rerunJobs[0].HTMLURL(ctx)
++	if err != nil {
++		ctx.Error(http.StatusInternalServerError, err.Error())
++		return
++	}
++	ctx.JSON(http.StatusOK, &redirectObject{Redirect: redirectURL})
++}
++
+ func Logs(ctx *app_context.Context) {
+ 	runIndex := ctx.ParamsInt64("run")
+ 	jobIndex := ctx.ParamsInt64("job")
+diff --git a/routers/web/web.go b/routers/web/web.go
+index 0bb29dd846567..841adf28d2258 100644
+--- a/routers/web/web.go
++++ b/routers/web/web.go
+@@ -1656,6 +1656,7 @@ func registerRoutes(m *web.Route) {
+ 					m.Get("/artifacts/{artifact_name_or_id}", actions.ArtifactsDownloadView)
+ 					m.Delete("/artifacts/{artifact_name}", reqRepoActionsWriter, actions.ArtifactsDeleteView)
+ 					m.Post("/rerun", reqRepoActionsWriter, actions.Rerun)
++					m.Post("/rerun-failed", reqRepoActionsWriter, actions.RerunFailed)
+ 					m.Post("/prioritize", reqRepoActionsWriter, actions.PrioritizeRun)
+ 					m.Post("/deprioritize", reqRepoActionsWriter, actions.DeprioritizeRun)
+ 				})
+diff --git a/services/actions/rerun.go b/services/actions/rerun.go
+index e0a018d903e99..78afe56cfd465 100644
+--- a/services/actions/rerun.go
++++ b/services/actions/rerun.go
+@@ -28,6 +28,8 @@ var (
+ 	ErrRerunWorkflowStillRunning = errors.New("workflow is still running")
+ 	// ErrRerunJobStillRunning signals that the job cannot be rerun because it is still running.
+ 	ErrRerunJobStillRunning = errors.New("job is still running")
++	// ErrRerunNoFailedJobs signals that no job of the workflow failed or was cancelled, so there is nothing to rerun.
++	ErrRerunNoFailedJobs = errors.New("workflow has no failed jobs")
+ )
+ 
+ // GetAllRerunJobs get all jobs that need to be rerun when job should be rerun
+@@ -207,6 +209,90 @@ func RerunJob(ctx context.Context, job *actions_model.ActionRunJob) ([]*actions_
+ 	return rerunJobs, nil
+ }
+ 
++// RerunFailedJobs reruns the jobs of the given run that failed or were cancelled, and the jobs that need them. The
++// other jobs keep their results. For it to succeed, the workflow must be valid, and the previous run must have
++// completed.
++func RerunFailedJobs(ctx context.Context, run *actions_model.ActionRun) ([]*actions_model.ActionRunJob, error) {
++	if !run.IsValid() {
++		return nil, ErrRerunWorkflowInvalid
++	}
++	if !run.Status.IsDone() {
++		return nil, ErrRerunWorkflowStillRunning
++	}
++
++	if err := run.LoadRepo(ctx); err != nil {
++		return nil, fmt.Errorf("cannot load repo of run %d: %w", run.ID, err)
++	}
++
++	actionsConfig := run.Repo.MustGetUnit(ctx, unit.TypeActions).ActionsConfig()
++	if actionsConfig.IsWorkflowDisabled(run.WorkflowID) {
++		return nil, ErrRerunWorkflowDisabled
++	}
++
++	var rerunJobs []*actions_model.ActionRunJob
++	if err := db.WithTx(ctx, func(ctx context.Context) error {
++		jobs, err := actions_model.GetRunJobsByRunID(ctx, run.ID)
++		if err != nil {
++			return fmt.Errorf("could not load jobs of run %d: %w", run.ID, err)
++		}
++
++		// The failed jobs, and the jobs that need them.
++		rerunIDs := make(container.Set[int64])
++		rerunNames := make(container.Set[actions_model.NamespacedJobIdentifier])
++		for _, job := range jobs {
++			if job.Status != actions_model.StatusFailure && job.Status != actions_model.StatusCancelled {
++				continue
++			}
++			for _, dependent := range GetAllRerunJobs(job, jobs) {
++				rerunIDs.Add(dependent.ID)
++				rerunNames.Add(dependent.NamespacedJobID())
++			}
++		}
++		if len(rerunIDs) == 0 {
++			return ErrRerunNoFailedJobs
++		}
++
++		// Wipe all artifacts before a rerun, as RerunJob does.
++		if err := actions_model.SetArtifactsOfRunDeleted(ctx, run.ID); err != nil {
++			return fmt.Errorf("cannot remove artifacts of previous run of run %d: %w", run.ID, err)
++		}
++
++		if err := InitiateNextRunAttempt(ctx, run); err != nil {
++			return fmt.Errorf("could not initiate next attempt of run %d: %w", run.ID, err)
++		}
++
++		if err := recalculateRunPriorities(ctx, run.RepoID); err != nil {
++			return fmt.Errorf("could not recalculate workflow run priorities of repository %d: %w", run.RepoID, err)
++		}
++
++		for _, job := range jobs {
++			if !rerunIDs.Contains(job.ID) {
++				continue
++			}
++
++			// A job waits for the jobs it needs that run again. The jobs it needs that keep their results are done.
++			initialStatus := actions_model.StatusWaiting
++			if slices.ContainsFunc(job.NamespacedNeeds(), rerunNames.Contains) {
++				initialStatus = actions_model.StatusBlocked
++			}
++
++			if err := InitiateNextJobAttempt(ctx, job, initialStatus); err != nil {
++				return fmt.Errorf("cannot rerun job %d: %w", job.ID, err)
++			}
++			rerunJobs = append(rerunJobs, job)
++		}
++
++		if err := RefreshAndPropagateRunStatus(ctx, run.ID); err != nil {
++			return fmt.Errorf("could not refresh and propagate the status of run %d: %w", run.ID, err)
++		}
++		return nil
++	}); err != nil {
++		return nil, err
++	}
++
++	return rerunJobs, nil
++}
++
+ // cancelSingleJob cancels the given job and its associated task, if any. outcomeStatus defines the status that should
+ // be assigned to the cancelled job and its associated task after cancellation; a non-terminal status will result in an
+ // error. Nothing happens if the job has already been completed.
+diff --git a/templates/repo/actions/view.tmpl b/templates/repo/actions/view.tmpl
+index f599826289abf..b04f11e3e8921 100644
+--- a/templates/repo/actions/view.tmpl
++++ b/templates/repo/actions/view.tmpl
+@@ -17,6 +17,7 @@
+ 		data-locale-cancel="{{ctx.Locale.Tr "cancel"}}"
+ 		data-locale-rerun="{{ctx.Locale.Tr "rerun"}}"
+ 		data-locale-rerun-all="{{ctx.Locale.Tr "rerun_all"}}"
++		data-locale-rerun-failed="{{ctx.Locale.Tr "repo.pulls.checks_rerun_failed"}}"
+ 		data-locale-delete="{{ctx.Locale.Tr "actions.runs.delete.button"}}"
+ 		data-locale-delete-error="{{ctx.Locale.Tr "actions.runs.delete.error"}}"
+ 		data-locale-confirm-delete="{{ctx.Locale.Tr "actions.runs.delete.confirm_action"}}"
+diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
+index b22427a48c287..71d5be863cbf2 100644
+--- a/web_src/js/components/RepoActionView.vue
++++ b/web_src/js/components/RepoActionView.vue
+@@ -156,6 +156,10 @@ export default {
+       return this.currentlyViewingMostRecentAttempt && this.run.canCancel;
+     },
+ 
++    // The run is done and a job failed or was cancelled
++    canRerunFailed() {
++      return this.canRerun && this.run.jobs.some((job) => ['failure', 'cancelled'].includes(job.status));
++    },
+     canRerun() {
+       return this.currentlyViewingMostRecentAttempt && this.run.canRerun;
+     },
+@@ -535,6 +539,9 @@ export default {
+           <button class="ui basic small compact button red" @click="cancelRun()" v-if="canCancel">
+             {{ locale.cancel }}
+           </button>
++          <button class="ui basic small compact button tw-mr-0 tw-whitespace-nowrap link-action" :data-url="`${run.link}/rerun-failed`" v-if="canRerunFailed">
++            {{ locale.rerun_failed }}
++          </button>
+           <button class="ui basic small compact button tw-mr-0 tw-whitespace-nowrap link-action" :data-url="`${run.link}/rerun`" v-if="canRerun">
+             {{ locale.rerun_all }}
+           </button>
+diff --git a/web_src/js/features/repo-action-view.ts b/web_src/js/features/repo-action-view.ts
+index f8033899a3a60..0174abef3ad8b 100644
+--- a/web_src/js/features/repo-action-view.ts
++++ b/web_src/js/features/repo-action-view.ts
+@@ -36,6 +36,7 @@ export async function initRepositoryActionView() {
+       areYouSure: el.getAttribute('data-locale-are-you-sure'),
+       confirmDeleteArtifact: el.getAttribute('data-locale-confirm-delete-artifact'),
+       rerun_all: el.getAttribute('data-locale-rerun-all'),
++      rerun_failed: el.getAttribute('data-locale-rerun-failed'),
+       showTimeStamps: el.getAttribute('data-locale-show-timestamps'),
+       showLogSeconds: el.getAttribute('data-locale-show-log-seconds'),
+       showFullScreen: el.getAttribute('data-locale-show-full-screen'),
