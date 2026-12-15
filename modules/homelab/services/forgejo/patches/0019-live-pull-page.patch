@@ -75,10 +75,10 @@ index 5c41f5e..cd09e35 100644
  	{{- else if .IsPullWorkInProgress}}grey
 diff --git a/web_src/js/features/repo-pull-live.js b/web_src/js/features/repo-pull-live.js
 new file mode 100644
-index 0000000..a1a9363
+index 0000000..3c9851d
 --- /dev/null
 +++ b/web_src/js/features/repo-pull-live.js
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,112 @@
 +import {GET} from '../modules/fetch.js';
 +import {watchActions} from '../modules/actions-live.js';
 +import {initRepoPullRequestCommitStatus} from './repo-issue-pr-status.js';
@@ -150,7 +150,8 @@ index 0000000..a1a9363
 +    try {
 +      do {
 +        again = false;
-+        const response = await GET(window.location.href);
++        // The cache of the browser must not give an old copy of the page
++        const response = await GET(window.location.href, {cache: 'no-store'});
 +        if (!response.ok) break;
 +        const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
 +        const newBox = doc.querySelector('.timeline-item.comment.merge.box');
