@@ -1,0 +1,179 @@
+Subject: Update the job log by WebSocket
+
+The job view uses the events and does not poll the log. It fetches the artifacts again only when a status changes.
+
+---
+diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
+index 38f8cd2..f75db77 100644
+--- a/web_src/js/components/RepoActionView.vue
++++ b/web_src/js/components/RepoActionView.vue
+@@ -6,6 +6,7 @@ import {toggleElem} from '../utils/dom.js';
+ import {GET, POST, DELETE} from '../modules/fetch.js';
+ import {initMarkupContent} from '../markup/content.js';
+ import {showErrorToast} from '../modules/toast.js';
++import {watchActions} from '../modules/actions-live.js';
+ import {formatDuration} from '../utils/duration.js';
+ 
+ export default {
+@@ -79,13 +80,16 @@ export default {
+       renderedSummaries: '',
+       initialLoadComplete: false,
+       needLoadingWithLogCursors: null,
+-      intervalID: null,
++      // The live connection, while the job is running. The server tells when the job changed.
++      liveWatch: null,
+       // The time in milliseconds of the last load of the job, and the time now. The durations of what runs count up
+       // from the seconds that the server sent at the last load, with the clock of the page. The clock only runs
+       // while the job runs.
+       loadedAt: Date.now(),
+       now: Date.now(),
+       clockID: null,
++      // The list of artifacts is fetched again when this is true. A change of the log alone does not change it.
++      artifactsStale: true,
+       lineNumberOffset: [],
+       currentJobStepsStates: [],
+       artifacts: [],
+@@ -267,16 +271,23 @@ export default {
+   },
+ 
+   unmounted() {
+-    // clear the interval timer when the component is unmounted
++    // close the live connection when the component is unmounted
+     // even our page is rendered once, not spa style
+-    if (this.intervalID) {
+-      clearInterval(this.intervalID);
+-      this.intervalID = null;
+-    }
++    this.stopLive();
+     this.stopClock();
+   },
+ 
+   methods: {
++    // The server tells that something changed in the repository. events is null after a new connection.
++    onLiveChange(events) {
++      const jobID = this.run.jobs?.[Number(this.jobIndex)]?.id;
++      // New lines in the log of another job do not change this page
++      if (events && jobID && events.every((event) => event.log && event.job !== jobID)) return;
++      // Artifacts can only change with the status of a job
++      if (!events || events.some((event) => !event.log)) this.artifactsStale = true;
++      this.loadJob();
++    },
++
+     // Shows the seconds of the running step or job, as many as now, from the seconds of the last load
+     liveDuration(item) {
+       if (!item.running) return item.duration;
+@@ -297,6 +308,13 @@ export default {
+       this.clockID = null;
+     },
+ 
++    stopLive() {
++      if (this.liveWatch) {
++        this.liveWatch.close();
++        this.liveWatch = null;
++      }
++    },
++
+     // show/hide the step logs for a step
+     toggleStepLogs(idx) {
+       this.currentJobStepsStates[idx].expanded = !this.currentJobStepsStates[idx].expanded;
+@@ -345,6 +363,7 @@ export default {
+     async deleteArtifact(name) {
+       if (!window.confirm(this.locale.confirmDeleteArtifact.replace('%s', name))) return;
+       await DELETE(`${this.run.link}/artifacts/${name}`);
++      this.artifactsStale = true;
+       await this.loadJob();
+     },
+ 
+@@ -396,9 +415,12 @@ export default {
+               // but just in case, we'll ensure initializationData can only be used once and go to the network on retry
+               initializationData = undefined;
+             } else {
++              const fetchArtifacts = this.artifactsStale;
++              this.artifactsStale = false;
+               [job, artifacts] = await Promise.all([
+                 this.fetchJob(myLoadingLogCursors),
+-                this.fetchArtifacts(), // refresh artifacts if upload-artifact step done
++                // refresh artifacts if upload-artifact step done, but not for new lines of the log
++                fetchArtifacts ? this.fetchArtifacts() : {artifacts: this.artifacts},
+               ]);
+             }
+           } catch (err) {
+@@ -452,13 +474,10 @@ export default {
+         }
+ 
+         if (this.run.done) {
+-          if (this.intervalID) {
+-            clearInterval(this.intervalID);
+-            this.intervalID = null;
+-          }
++          this.stopLive();
+         } else if (isInitializing) {
+-          // Begin refresh interval since we know this job isn't done.
+-          this.intervalID = setInterval(this.loadJob, 1000);
++          // The job is not done, so listen for its changes. The server sends a message when the job or its log changes.
++          this.liveWatch = watchActions(this.actionsURL, (events) => this.onLiveChange(events));
+         }
+       } finally {
+         this.loading = false;
+@@ -590,7 +609,7 @@ export default {
+ };
+ </script>
+ <template>
+-  <div class="ui container fluid padded action-view-container" :class="{ 'interval-pending': intervalID }">
++  <div class="ui container fluid padded action-view-container" :class="{ 'interval-pending': liveWatch }">
+     <div class="action-view-header job-out-of-date-warning" v-if="!currentlyViewingMostRecentAttempt">
+       <div class="ui warning message">
+         <!-- eslint-disable-next-line vue/no-v-html -->
+diff --git a/web_src/js/modules/actions-live.js b/web_src/js/modules/actions-live.js
+new file mode 100644
+index 0000000..d2775e3
+--- /dev/null
++++ b/web_src/js/modules/actions-live.js
+@@ -0,0 +1,47 @@
++// Tells a page when a run or a job of a repository changed, by a WebSocket that the server keeps open.
++// The page asks for the new state when it gets the call. This does not poll: nothing is sent unless something changed.
++//
++// onChange(events) is called with the list of events, or with null after a new connection, because the page could have
++// missed events while it had no connection.
++export function watchActions(actionsURL, onChange) {
++  const handle = {socket: null, timer: null, closed: false, attempt: 0, opened: false};
++  if (typeof WebSocket === 'undefined') return {close() {}};
++
++  const open = () => {
++    if (handle.closed) return;
++    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
++    const socket = new WebSocket(`${scheme}//${window.location.host}${actionsURL}/live`);
++    handle.socket = socket;
++
++    socket.addEventListener('open', () => {
++      handle.attempt = 0;
++      // The first connection is made with a page that is up to date.
++      if (handle.opened) onChange(null);
++      handle.opened = true;
++    });
++    socket.addEventListener('message', (event) => {
++      try {
++        onChange(JSON.parse(event.data).events ?? []);
++      } catch (error) {
++        console.error('bad message from the live connection', error);
++      }
++    });
++    socket.addEventListener('close', () => {
++      handle.socket = null;
++      if (handle.closed) return;
++      // Connect again after a longer wait each time that it fails: 1s, 2s, 4s ... 30s
++      const wait = Math.min(1000 * 2 ** handle.attempt, 30000);
++      handle.attempt++;
++      handle.timer = setTimeout(open, wait);
++    });
++  };
++  open();
++
++  return {
++    close() {
++      handle.closed = true;
++      clearTimeout(handle.timer);
++      handle.socket?.close();
++    },
++  };
++}

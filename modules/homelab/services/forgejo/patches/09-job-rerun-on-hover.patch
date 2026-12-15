@@ -1,0 +1,30 @@
+Subject: Show the re-run button of a job only on hover
+
+The button also shows when it has focus, and always on a device without hover.
+
+---
+diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
+index 558a659..d07186c 100644
+--- a/web_src/js/components/RepoActionView.vue
++++ b/web_src/js/components/RepoActionView.vue
+@@ -831,7 +831,19 @@ export default {
+ 
+ .job-brief-item .job-brief-rerun {
+   cursor: pointer;
+-  transition: transform 0.2s;
++  transition: transform 0.2s, opacity 0.15s;
++  opacity: 0;
++}
++
++.job-brief-item:hover .job-brief-rerun,
++.job-brief-item:focus-within .job-brief-rerun {
++  opacity: 1;
++}
++
++@media (hover: none) {
++  .job-brief-item .job-brief-rerun {
++    opacity: 1;
++  }
+ }
+ 
+ .job-brief-item .job-brief-rerun:hover {

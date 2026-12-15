@@ -1,5 +1,10 @@
+Subject: Count up the time of running runs, jobs and steps
+
+The page counts the time that runs with its own clock, so it does not wait for a message from the server.
+
+---
 diff --git a/routers/web/repo/actions/checks.go b/routers/web/repo/actions/checks.go
-index 960b6c9d9d5d5..5fc491cdfd283 100644
+index 960b6c9..5fc491c 100644
 --- a/routers/web/repo/actions/checks.go
 +++ b/routers/web/repo/actions/checks.go
 @@ -40,6 +40,9 @@ type checkJob struct {
@@ -47,7 +52,7 @@ index 960b6c9d9d5d5..5fc491cdfd283 100644
  			if job.Status == actions_model.StatusFailure || job.Status == actions_model.StatusCancelled {
  				hasFailedJob = true
 diff --git a/routers/web/repo/actions/view.go b/routers/web/repo/actions/view.go
-index 728610a2a54c3..7e75636e9384b 100644
+index 728610a..7e75636 100644
 --- a/routers/web/repo/actions/view.go
 +++ b/routers/web/repo/actions/view.go
 @@ -213,6 +213,9 @@ type ViewJob struct {
@@ -106,7 +111,7 @@ index 728610a2a54c3..7e75636e9384b 100644
  	}
  
 diff --git a/routers/web/repo/actions/view_test.go b/routers/web/repo/actions/view_test.go
-index 50b8a7ba100f8..54c9f09587ded 100644
+index 50b8a7b..54c9f09 100644
 --- a/routers/web/repo/actions/view_test.go
 +++ b/routers/web/repo/actions/view_test.go
 @@ -378,17 +378,26 @@ func TestActionsViewViewPost(t *testing.T) {
@@ -140,7 +145,7 @@ index 50b8a7ba100f8..54c9f09587ded 100644
  
  			assert.Equal(t, *tt.expected, actual)
 diff --git a/templates/repo/pulls/checks.tmpl b/templates/repo/pulls/checks.tmpl
-index fc6232e0a4bed..b8dcf2ff79a8a 100644
+index fc6232e..b8dcf2f 100644
 --- a/templates/repo/pulls/checks.tmpl
 +++ b/templates/repo/pulls/checks.tmpl
 @@ -18,7 +18,7 @@
@@ -162,7 +167,7 @@ index fc6232e0a4bed..b8dcf2ff79a8a 100644
  									{{end}}
  								</div>
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index 84b1ec296db69..38f8cd2550430 100644
+index 84b1ec2..38f8cd2 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
 @@ -6,6 +6,7 @@ import {toggleElem} from '../utils/dom.js';
@@ -262,7 +267,7 @@ index 84b1ec296db69..38f8cd2550430 100644
            :run-status="run.status"
            :is-expandable="isExpandable"
 diff --git a/web_src/js/features/repo-pull-checks.js b/web_src/js/features/repo-pull-checks.js
-index 9e9d25c99241c..78a0ea00588dc 100644
+index 9e9d25c..78a0ea0 100644
 --- a/web_src/js/features/repo-pull-checks.js
 +++ b/web_src/js/features/repo-pull-checks.js
 @@ -1,5 +1,6 @@
@@ -307,7 +312,7 @@ index 9e9d25c99241c..78a0ea00588dc 100644
    for (const graph of document.querySelectorAll('.pull-checks-graph')) setupGraph(graph);
 diff --git a/web_src/js/utils/duration.js b/web_src/js/utils/duration.js
 new file mode 100644
-index 0000000000000..9c604662953b5
+index 0000000..9c60466
 --- /dev/null
 +++ b/web_src/js/utils/duration.js
 @@ -0,0 +1,10 @@

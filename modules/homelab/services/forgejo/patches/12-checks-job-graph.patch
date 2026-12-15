@@ -1,5 +1,10 @@
+Subject: Show a job graph on the Checks tab
+
+Show the jobs of a run as boxes in columns by their needs. A matrix is one box. The page fits the graph to its width, and a box highlights its lines on hover.
+
+---
 diff --git a/routers/web/repo/actions/checks.go b/routers/web/repo/actions/checks.go
-index e1f6d275371a8..74981ff5f20c8 100644
+index e1f6d27..74981ff 100644
 --- a/routers/web/repo/actions/checks.go
 +++ b/routers/web/repo/actions/checks.go
 @@ -6,40 +6,369 @@ package actions
@@ -382,7 +387,7 @@ index e1f6d275371a8..74981ff5f20c8 100644
  			selectedRun = cr
  		}
 diff --git a/templates/repo/pulls/checks.tmpl b/templates/repo/pulls/checks.tmpl
-index 67b7ead74dac3..c70c79451f347 100644
+index 67b7ead..c70c794 100644
 --- a/templates/repo/pulls/checks.tmpl
 +++ b/templates/repo/pulls/checks.tmpl
 @@ -38,6 +38,31 @@
@@ -418,7 +423,7 @@ index 67b7ead74dac3..c70c79451f347 100644
  					{{end}}
  				{{end}}
 diff --git a/web_src/css/actions.css b/web_src/css/actions.css
-index 1649908825d8d..efae8aab684d9 100644
+index 1649908..efae8aa 100644
 --- a/web_src/css/actions.css
 +++ b/web_src/css/actions.css
 @@ -281,6 +281,112 @@
@@ -536,7 +541,7 @@ index 1649908825d8d..efae8aab684d9 100644
      flex-direction: column;
 diff --git a/web_src/js/features/repo-pull-checks.js b/web_src/js/features/repo-pull-checks.js
 new file mode 100644
-index 0000000000000..11225002ac4d0
+index 0000000..1122500
 --- /dev/null
 +++ b/web_src/js/features/repo-pull-checks.js
 @@ -0,0 +1,137 @@
@@ -678,7 +683,7 @@ index 0000000000000..11225002ac4d0
 +  for (const graph of document.querySelectorAll('.pull-checks-graph')) setupGraph(graph);
 +}
 diff --git a/web_src/js/index.js b/web_src/js/index.js
-index 0d3dd0843fb52..6630200e8b145 100644
+index 0d3dd08..6630200 100644
 --- a/web_src/js/index.js
 +++ b/web_src/js/index.js
 @@ -75,6 +75,7 @@ import {initRepoCommentForm, initRepository} from './features/repo-legacy.js';
