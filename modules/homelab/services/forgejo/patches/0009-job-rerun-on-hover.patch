@@ -4,10 +4,10 @@ The button also shows when it has focus, and always on a device without hover.
 
 ---
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index 558a659..d07186c 100644
+index c8aa9f9..9a7f87b 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
-@@ -831,7 +831,19 @@ export default {
+@@ -839,7 +839,19 @@ export default {
  
  .job-brief-item .job-brief-rerun {
    cursor: pointer;

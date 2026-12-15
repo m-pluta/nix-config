@@ -492,7 +492,7 @@ index b8402f8..1649908 100644
 +  }
 +}
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index d07186c..84b1ec2 100644
+index 9a7f87b..b440656 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
 @@ -55,6 +55,16 @@ export default {
@@ -521,7 +521,7 @@ index d07186c..84b1ec2 100644
      },
  
      canApprove() {
-@@ -417,15 +427,36 @@ export default {
+@@ -424,15 +434,36 @@ export default {
      },
  
      navigateToAttempt(attempt) {
@@ -560,7 +560,7 @@ index d07186c..84b1ec2 100644
      isDone(status) {
        return ['success', 'skipped', 'failure', 'cancelled'].includes(status);
      },
-@@ -550,10 +581,10 @@ export default {
+@@ -557,10 +588,10 @@ export default {
            <button class="ui basic small compact button red" @click="cancelRun()" v-if="canCancel">
              {{ locale.cancel }}
            </button>
@@ -573,7 +573,7 @@ index d07186c..84b1ec2 100644
              {{ locale.rerun_all }}
            </button>
          </div>
-@@ -594,7 +625,7 @@ export default {
+@@ -601,7 +632,7 @@ export default {
                  <span class="job-brief-name tw-mx-2 gt-ellipsis">{{ job.name }}</span>
                </div>
                <span class="job-brief-item-right">

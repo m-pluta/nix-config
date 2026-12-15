@@ -167,7 +167,7 @@ index fc6232e..b8dcf2f 100644
  									{{end}}
  								</div>
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index 84b1ec2..38f8cd2 100644
+index b440656..66b0317 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
 @@ -6,6 +6,7 @@ import {toggleElem} from '../utils/dom.js';
@@ -233,7 +233,7 @@ index 84b1ec2..38f8cd2 100644
      // show/hide the step logs for a step
      toggleStepLogs(idx) {
        this.currentJobStepsStates[idx].expanded = !this.currentJobStepsStates[idx].expanded;
-@@ -411,6 +443,14 @@ export default {
+@@ -418,6 +450,14 @@ export default {
            await this.appendLogs(logs.step, logs.lines, logs.started);
          }
  
@@ -248,7 +248,7 @@ index 84b1ec2..38f8cd2 100644
          if (this.run.done) {
            if (this.intervalID) {
              clearInterval(this.intervalID);
-@@ -626,7 +666,7 @@ export default {
+@@ -633,7 +673,7 @@ export default {
                </div>
                <span class="job-brief-item-right">
                  <SvgIcon name="octicon-sync" role="button" :data-tooltip-content="locale.rerun" class="job-brief-rerun tw-mx-3" :class="{'link-action': !checksURL}" :data-url="`${run.link}/jobs/${index}/rerun`" @click.stop.prevent="checksURL && rerunInChecks(`${run.link}/jobs/${index}/rerun`)" v-if="job.canRerun"/>
@@ -257,7 +257,7 @@ index 84b1ec2..38f8cd2 100644
                </span>
              </a>
            </div>
-@@ -713,7 +753,7 @@ export default {
+@@ -720,7 +760,7 @@ export default {
          </div>
          <ActionJobStepList
            ref="stepList"

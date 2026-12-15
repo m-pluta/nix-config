@@ -4,7 +4,7 @@ The button shows on hover, to the left of the time. It opens a closed step to lo
 
 ---
 diff --git a/web_src/js/components/ActionJobStep.vue b/web_src/js/components/ActionJobStep.vue
-index 3d48a9c..3d98417 100644
+index 3d48a9c..3556376 100644
 --- a/web_src/js/components/ActionJobStep.vue
 +++ b/web_src/js/components/ActionJobStep.vue
 @@ -9,6 +9,13 @@ import ActionRunStatus from './ActionRunStatus.vue';
@@ -21,49 +21,37 @@ index 3d48a9c..3d98417 100644
  
  export default {
    name: 'ActionJobStep',
-@@ -71,6 +78,11 @@ export default {
-     };
+@@ -62,6 +69,12 @@ export default {
+       type: Boolean,
+       required: true,
+     },
++    // Loads the log lines of a step from the server, as an array of messages
++    fetchStepLog: {
++      type: Function,
++      required: false,
++      default: async () => [],
++    },
    },
+   emits: ['toggle'],
  
-+  created() {
-+    // The raw log lines of the step, for "copy the step log". Not reactive, because a log can be very long.
-+    this.rawLogLines = [];
-+  },
-+
-   methods: {
-     createLogLine(line, startTime, group) {
-       const lineNo = line.index - this.lineNumberOffset;
-@@ -128,6 +140,7 @@ export default {
-       const groupStack = [];
-       const container = this.$refs.logsContainer;
-       for (const line of logLines) {
-+        this.rawLogLines.push(line.message);
-         const el = groupStack.length > 0 ? groupStack[groupStack.length - 1] : container;
-         const group = {
-           depth: groupStack.length,
-@@ -177,6 +190,29 @@ export default {
+@@ -177,6 +190,24 @@ export default {
        list.classList.toggle('hidden', event.newState !== 'open');
      },
  
-+    // Copies the full log of the step. If the step is closed, opens it to load the log, and closes it again.
++    // Copies the full log of the step. The log comes from the server, so the step does not need to be open.
 +    async copyLogs(event) {
 +      const button = event.currentTarget;
-+      const wasExpanded = this.expanded;
-+      if (!wasExpanded) {
-+        this.$emit('toggle');
++      let messages = [];
++      try {
++        messages = await this.fetchStepLog(this.stepId);
++      } catch (error) {
++        console.error('cannot load the step log', error);
 +      }
-+      // Wait until the first part of the log is loaded. A done step loads its full log at once.
-+      for (let i = 0; i < 300 && this.cursor === null && this.isDone(this.runStatus); i++) {
-+        await new Promise((resolve) => setTimeout(resolve, 100));
-+      }
-+      const text = this.rawLogLines
++      const text = messages
 +        .filter((message) => !message.startsWith('##[endgroup]'))
 +        .map((message) => stripAnsi(message.startsWith('##[group]') ? message.substring(9) : message))
 +        .join('\n');
 +      const success = text !== '' && await clippie(text);
-+      if (!wasExpanded && this.expanded) {
-+        this.$emit('toggle');
-+      }
 +      const {copy_success, copy_error} = window.config.i18n;
 +      showTemporaryTooltip(button, success ? copy_success : copy_error);
 +    },
@@ -71,7 +59,7 @@ index 3d48a9c..3d98417 100644
      scrollIntoView(lineID) {
        const logLine = this.$refs.logsContainer.querySelector(lineID);
        if (!logLine) {
-@@ -212,6 +248,17 @@ export default {
+@@ -212,6 +243,17 @@ export default {
      <ActionRunStatus :status="status" class="tw-mr-2"/>
  
      <span class="step-summary-msg gt-ellipsis">{{ summary }}</span>
@@ -89,7 +77,7 @@ index 3d48a9c..3d98417 100644
      <span class="step-summary-duration">{{ duration }}</span>
    </div>
  
-@@ -241,6 +288,34 @@ export default {
+@@ -241,6 +283,34 @@ export default {
    flex: 1;
  }
  
@@ -124,3 +112,53 @@ index 3d48a9c..3d98417 100644
  .job-step-summary .step-summary-duration {
    margin-inline-start: 16px;
  }
+diff --git a/web_src/js/components/ActionJobStepList.vue b/web_src/js/components/ActionJobStepList.vue
+index 49ff1ab..7c982a3 100644
+--- a/web_src/js/components/ActionJobStepList.vue
++++ b/web_src/js/components/ActionJobStepList.vue
+@@ -44,6 +44,11 @@ export default {
+       type: Boolean,
+       required: true,
+     },
++    fetchStepLog: {
++      type: Function,
++      required: false,
++      default: async () => [],
++    },
+   },
+ 
+   emits: ['toggleStepLogs'],
+@@ -87,6 +92,7 @@ export default {
+         :cursor="stepStates[i].cursor"
+         :time-visible-timestamp="timeVisibleTimestamp"
+         :time-visible-seconds="timeVisibleSeconds"
++        :fetch-step-log="fetchStepLog"
+         @toggle="() => $emit('toggleStepLogs', i)"
+       />
+     </div>
+diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
+index 71d5be8..7e123b8 100644
+--- a/web_src/js/components/RepoActionView.vue
++++ b/web_src/js/components/RepoActionView.vue
+@@ -312,6 +312,13 @@ export default {
+       return await resp.json();
+     },
+ 
++    // Loads the whole log of one step, also when the step is closed. It does not change what the page shows.
++    async fetchStepLog(step) {
++      const data = await this.fetchJob([{step, cursor: 0, expanded: true}]);
++      const log = data.logs.stepsLog.find((it) => it.step === step);
++      return log ? log.lines.map((line) => line.message) : [];
++    },
++
+     async loadJob(initializationData) {
+       const isInitializing = initializationData !== undefined;
+       let myLoadingLogCursors = this.getLogCursors();
+@@ -678,6 +685,7 @@ export default {
+           :is-done="isDone"
+           :time-visible-timestamp="timeVisible['log-time-stamp']"
+           :time-visible-seconds="timeVisible['log-time-seconds']"
++          :fetch-step-log="fetchStepLog"
+           @toggle-step-logs="toggleStepLogs"
+         />
+       </div>

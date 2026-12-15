@@ -4,7 +4,7 @@ The steps open once, so a step that the user closes stays closed. A step that th
 
 ---
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index 71d5be8..558a659 100644
+index 7e123b8..c8aa9f9 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
 @@ -222,6 +222,17 @@ export default {

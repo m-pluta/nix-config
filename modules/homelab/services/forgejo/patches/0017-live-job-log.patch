@@ -4,7 +4,7 @@ The job view uses the events and does not poll the log. It fetches the artifacts
 
 ---
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index 38f8cd2..f75db77 100644
+index 66b0317..7855af0 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
 @@ -6,6 +6,7 @@ import {toggleElem} from '../utils/dom.js';
@@ -84,7 +84,7 @@ index 38f8cd2..f75db77 100644
        await this.loadJob();
      },
  
-@@ -396,9 +415,12 @@ export default {
+@@ -403,9 +422,12 @@ export default {
                // but just in case, we'll ensure initializationData can only be used once and go to the network on retry
                initializationData = undefined;
              } else {
@@ -98,7 +98,7 @@ index 38f8cd2..f75db77 100644
                ]);
              }
            } catch (err) {
-@@ -452,13 +474,10 @@ export default {
+@@ -459,13 +481,10 @@ export default {
          }
  
          if (this.run.done) {
@@ -115,7 +115,7 @@ index 38f8cd2..f75db77 100644
          }
        } finally {
          this.loading = false;
-@@ -590,7 +609,7 @@ export default {
+@@ -597,7 +616,7 @@ export default {
  };
  </script>
  <template>
