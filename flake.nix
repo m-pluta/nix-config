@@ -14,6 +14,8 @@
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
+    # The fork of Helix that the user mikey uses. It keeps the nixpkgs and the Rust toolchain of its own flake.
+    helix.url = "github:gj1118/helix";
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";

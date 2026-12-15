@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, inputs, ... }:
 {
   home = {
     username = "mikey";
@@ -16,7 +16,7 @@
       pkgs.forgejo-cli
       pkgs.fzf
       pkgs.gh
-      pkgs.helix
+      inputs.helix.packages.${pkgs.stdenv.hostPlatform.system}.helix
       pkgs.jujutsu
       pkgs.nix-direnv
       pkgs.poop
