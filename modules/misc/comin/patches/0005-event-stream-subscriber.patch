@@ -1,0 +1,680 @@
+From 7c1a8e89e49849bc36af8d764fda11201e0a9e30 Mon Sep 17 00:00:00 2001
+From: Michal Pluta <michalpl2003@gmail.com>
+Date: Wed, 9 Dec 2026 23:54:24 +0000
+Subject: [PATCH] feat: fetch a remote on each message from an event stream
+
+
+Let comin fetch a remote as soon as a push happens, without waiting for the poller. comin keeps a connection to a Server-Sent Events stream, such as a ntfy topic, and fetches on each message.
+
+- Add the `remotes.*.subscriber.url` option
+- Connect again when the stream stops or is idle, and fetch after each connection
+- Keep the poller as a fallback
+
+Reviewed-on: https://git.mpluta.dev/mikey/comin/pulls/4
+---
+ cmd/run.go                             |  16 ++
+ internal/subscriber/subscriber.go      | 248 ++++++++++++++++++++++++
+ internal/subscriber/subscriber_test.go | 251 +++++++++++++++++++++++++
+ internal/types/types.go                |  16 ++
+ nix/module-options.nix                 |  68 ++++++-
+ 5 files changed, 598 insertions(+), 1 deletion(-)
+ create mode 100644 internal/subscriber/subscriber.go
+ create mode 100644 internal/subscriber/subscriber_test.go
+
+diff --git a/cmd/run.go b/cmd/run.go
+index 12708e2..9f4c696 100644
+--- a/cmd/run.go
++++ b/cmd/run.go
+@@ -18,6 +18,7 @@ import (
+ 	"github.com/nlewo/comin/internal/scheduler"
+ 	"github.com/nlewo/comin/internal/server"
+ 	storePkg "github.com/nlewo/comin/internal/store"
++	"github.com/nlewo/comin/internal/subscriber"
+ 	"github.com/nlewo/comin/pkg/protobuf"
+ 	"github.com/sirupsen/logrus"
+ 	"github.com/spf13/cobra"
+@@ -108,6 +109,21 @@ var runCmd = &cobra.Command{
+ 		fetcher.Start(cmd.Context())
+ 		sched := scheduler.New()
+ 		sched.FetchRemotes(fetcher, cfg.Remotes)
++		for _, remote := range cfg.Remotes {
++			if remote.Subscriber.URL == "" {
++				continue
++			}
++			logrus.Infof("subscriber: fetching the remote '%s' on each message from %s", remote.Name, subscriber.Redact(remote.Subscriber.URL))
++			s := &subscriber.Subscriber{
++				URL:             remote.Subscriber.URL,
++				AccessTokenPath: remote.Subscriber.Auth.AccessTokenPath,
++				IdleTimeout:     time.Duration(remote.Subscriber.IdleTimeout) * time.Second,
++				Trigger: func() {
++					fetcher.TriggerFetch([]string{remote.Name})
++				},
++			}
++			go s.Run(cmd.Context())
++		}
+ 
+ 		builder := builder.New(store, executor, broker, gitConfig.Path, gitConfig.Dir, cfg.SystemAttr, cfg.Hostname, gitConfig.Submodules, time.Duration(cfg.EvalTimeout)*time.Second, time.Duration(cfg.BuildTimeout)*time.Second, cfg.BuildAttemptsLimit, time.Duration(cfg.BuildRetryTimer)*time.Second, cfg.PostBuildCommand)
+ 		deployer := deployer.New(store, executor.Deploy, lastDeployment, cfg.PostDeploymentCommand, broker)
+diff --git a/internal/subscriber/subscriber.go b/internal/subscriber/subscriber.go
+new file mode 100644
+index 0000000..ef34d71
+--- /dev/null
++++ b/internal/subscriber/subscriber.go
+@@ -0,0 +1,248 @@
++// Package subscriber triggers fetches from a Server-Sent Events stream.
++package subscriber
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"errors"
++	"fmt"
++	"mime"
++	"net/http"
++	"net/url"
++	"os"
++	"strings"
++	"sync/atomic"
++	"time"
++
++	"github.com/sirupsen/logrus"
++)
++
++const (
++	// DefaultIdleTimeout is the maximum time without data from the
++	// server before the subscriber connects again.
++	DefaultIdleTimeout = 2 * time.Minute
++	defaultMinBackoff  = time.Second
++	defaultMaxBackoff  = time.Minute
++	maxLineSize        = 1024 * 1024
++)
++
++var errIdle = errors.New("no data from the server")
++
++// Subscriber reads a Server-Sent Events stream and calls Trigger for each
++// event of type "message".
++type Subscriber struct {
++	URL string
++	// The path of a file that contains a token. The token is sent in
++	// the Authorization header. An empty path sends no token.
++	AccessTokenPath string
++	IdleTimeout     time.Duration
++	Trigger         func()
++	Client          *http.Client
++	// The minimum and the maximum time between two connections. The
++	// tests set them. Zero values use the defaults.
++	MinBackoff time.Duration
++	MaxBackoff time.Duration
++}
++
++// Run connects to the stream and connects again when the stream stops. It
++// returns when ctx is done.
++//
++// Run calls Trigger when it receives the first event of a connection,
++// because the server does not send the messages that it published while
++// the subscriber was not connected. The time between two connections
++// becomes shorter again only after the first event, thus a server that
++// closes each connection immediately is not contacted at a high rate.
++func (s *Subscriber) Run(ctx context.Context) {
++	minBackoff, maxBackoff := s.MinBackoff, s.MaxBackoff
++	if minBackoff == 0 {
++		minBackoff = defaultMinBackoff
++	}
++	if maxBackoff == 0 {
++		maxBackoff = defaultMaxBackoff
++	}
++	backoff := minBackoff
++	// healthy is true while the last connection received events. It
++	// gives one warning for each change to a failed state.
++	healthy := true
++	logURL := Redact(s.URL)
++	for {
++		received := false
++		err := s.consume(ctx, func() {
++			if !received {
++				logrus.Infof("subscriber: connected to %s", logURL)
++				received = true
++				healthy = true
++				backoff = minBackoff
++				s.Trigger()
++			}
++		})
++		if ctx.Err() != nil {
++			return
++		}
++		switch {
++		case received && errors.Is(err, errIdle):
++			logrus.Debugf("subscriber: %s for some time, connecting again to %s", err, logURL)
++		case healthy:
++			logrus.Warnf("subscriber: the stream %s stopped, connecting again: %s", logURL, err)
++			healthy = false
++		default:
++			logrus.Debugf("subscriber: failed to connect to %s: %s", logURL, err)
++		}
++		select {
++		case <-ctx.Done():
++			return
++		case <-time.After(backoff):
++		}
++		backoff = min(backoff*2, maxBackoff)
++	}
++}
++
++// consume reads the stream until it stops. It calls onEvent for each
++// complete event, of all types.
++func (s *Subscriber) consume(ctx context.Context, onEvent func()) error {
++	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++
++	idleTimeout := s.IdleTimeout
++	if idleTimeout == 0 {
++		idleTimeout = DefaultIdleTimeout
++	}
++	// Cancel the request when the server sends no data for some time.
++	// This finds a connection that stopped without a TCP error, for
++	// example after the machine wakes up from a suspend.
++	var idleFired atomic.Bool
++	idle := time.AfterFunc(idleTimeout, func() {
++		idleFired.Store(true)
++		cancel()
++	})
++	defer idle.Stop()
++	idleErr := func(err error) error {
++		if idleFired.Load() {
++			return errIdle
++		}
++		return err
++	}
++
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL, nil)
++	if err != nil {
++		return redactError(err)
++	}
++	req.Header.Set("Accept", "text/event-stream")
++	req.Header.Set("Cache-Control", "no-cache")
++	if s.AccessTokenPath != "" {
++		token, err := os.ReadFile(s.AccessTokenPath)
++		if err != nil {
++			return fmt.Errorf("failed to read the access token: %w", err)
++		}
++		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
++	}
++	client := s.Client
++	if client == nil {
++		client = http.DefaultClient
++	}
++	resp, err := client.Do(req)
++	if err != nil {
++		return idleErr(redactError(err))
++	}
++	defer resp.Body.Close() // nolint: errcheck
++	if resp.StatusCode != http.StatusOK {
++		return fmt.Errorf("unexpected status %s", resp.Status)
++	}
++	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
++	if err != nil || mediaType != "text/event-stream" {
++		return fmt.Errorf("unexpected content type %q, the server must send text/event-stream", resp.Header.Get("Content-Type"))
++	}
++
++	// The fields of the event that is being read
++	eventType := ""
++	hasData := false
++	scanner := bufio.NewScanner(resp.Body)
++	scanner.Buffer(make([]byte, 64*1024), maxLineSize)
++	scanner.Split(newLineSplitter())
++	first := true
++	for scanner.Scan() {
++		idle.Reset(idleTimeout)
++		line := scanner.Text()
++		if first {
++			line = strings.TrimPrefix(line, "\uFEFF")
++			first = false
++		}
++		field, value, _ := strings.Cut(line, ":")
++		value = strings.TrimPrefix(value, " ")
++		switch {
++		case line == "":
++			// An empty line completes the event. An event without
++			// data is not dispatched.
++			if hasData {
++				onEvent()
++				if eventType == "" || eventType == "message" {
++					logrus.Debugf("subscriber: received a message from %s", Redact(s.URL))
++					s.Trigger()
++				}
++			}
++			eventType = ""
++			hasData = false
++		case strings.HasPrefix(line, ":"):
++			// A comment
++		case field == "data":
++			hasData = true
++		case field == "event":
++			eventType = value
++		}
++	}
++	if err := scanner.Err(); err != nil {
++		return idleErr(err)
++	}
++	return idleErr(errors.New("the server closed the stream"))
++}
++
++// newLineSplitter returns a bufio.SplitFunc for the Server-Sent Events
++// line endings: "\r\n", "\n" and "\r". A "\r" ends the line
++// immediately, because the next byte can arrive much later on a stream.
++// A "\n" that follows a "\r" is then skipped. It is skipped together with
++// the next line, because bufio.Scanner reads more data after a split
++// that gives no token, also if it has data that is not split.
++func newLineSplitter() bufio.SplitFunc {
++	afterCR := false
++	return func(data []byte, atEOF bool) (advance int, token []byte, err error) {
++		skip := 0
++		if afterCR && len(data) > 0 {
++			afterCR = false
++			if data[0] == '\n' {
++				skip = 1
++			}
++		}
++		rest := data[skip:]
++		if i := bytes.IndexAny(rest, "\r\n"); i >= 0 {
++			afterCR = rest[i] == '\r'
++			return skip + i + 1, rest[:i], nil
++		}
++		if atEOF && len(rest) > 0 {
++			return len(data), rest, nil
++		}
++		return skip, nil, nil
++	}
++}
++
++// Redact returns the URL without the user information, the query and the
++// fragment, because they can contain secrets.
++func Redact(rawURL string) string {
++	u, err := url.Parse(rawURL)
++	if err != nil {
++		return "<invalid URL>"
++	}
++	u.User = nil
++	u.RawQuery = ""
++	u.Fragment = ""
++	return u.String()
++}
++
++// redactError removes the URL from the errors of the HTTP client.
++func redactError(err error) error {
++	var urlErr *url.Error
++	if errors.As(err, &urlErr) {
++		return fmt.Errorf("%s %s: %w", urlErr.Op, Redact(urlErr.URL), urlErr.Err)
++	}
++	return err
++}
+diff --git a/internal/subscriber/subscriber_test.go b/internal/subscriber/subscriber_test.go
+new file mode 100644
+index 0000000..ae7ab50
+--- /dev/null
++++ b/internal/subscriber/subscriber_test.go
+@@ -0,0 +1,251 @@
++package subscriber
++
++import (
++	"bufio"
++	"context"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/assert"
++)
++
++// counter counts the calls to Trigger.
++type counter struct{ n atomic.Int32 }
++
++func (c *counter) trigger() { c.n.Add(1) }
++
++func start(t *testing.T, s *Subscriber) *counter {
++	c := &counter{}
++	s.Trigger = c.trigger
++	if s.MinBackoff == 0 {
++		s.MinBackoff = 10 * time.Millisecond
++	}
++	if s.MaxBackoff == 0 {
++		s.MaxBackoff = 40 * time.Millisecond
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	t.Cleanup(cancel)
++	go s.Run(ctx)
++	return c
++}
++
++// stream returns a handler that sends body as an event stream and then
++// waits until the client closes the connection.
++func stream(body string) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
++		fmt.Fprint(w, body)
++		w.(http.Flusher).Flush()
++		<-r.Context().Done()
++	}
++}
++
++func server(t *testing.T, h http.Handler) *httptest.Server {
++	srv := httptest.NewServer(h)
++	t.Cleanup(srv.Close)
++	return srv
++}
++
++func eventually(t *testing.T, c *counter, want int32) {
++	t.Helper()
++	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
++		assert.Equal(ct, want, c.n.Load())
++	}, 2*time.Second, 5*time.Millisecond)
++	// No other trigger arrives later.
++	time.Sleep(50 * time.Millisecond)
++	assert.Equal(t, want, c.n.Load())
++}
++
++func TestMessagesTrigger(t *testing.T) {
++	// The open and keepalive events of ntfy, a comment, an event
++	// without data, a message without an event field and a message
++	// with an event field
++	srv := server(t, stream("event: open\ndata: {}\n\n"+
++		"event: keepalive\ndata: {}\n\n"+
++		": comment\n\n"+
++		"event: message\n\n"+
++		"data: {\"event\":\"message\"}\n\n"+
++		"event: message\ndata: second\n\n"))
++	c := start(t, &Subscriber{URL: srv.URL})
++	// One trigger for the first event and one for each message
++	eventually(t, c, 3)
++}
++
++func TestEventTypeIsResetAfterEachEvent(t *testing.T) {
++	srv := server(t, stream("event: keepalive\ndata: {}\n\ndata: message\n\n"))
++	c := start(t, &Subscriber{URL: srv.URL})
++	eventually(t, c, 2)
++}
++
++func TestFieldsWithoutColon(t *testing.T) {
++	// "data" without a colon is a data field with an empty value.
++	// "event" without a colon sets the event type to the default.
++	srv := server(t, stream("event: open\ndata: {}\n\nevent: keepalive\nevent\ndata\n\n"))
++	c := start(t, &Subscriber{URL: srv.URL})
++	eventually(t, c, 2)
++}
++
++func TestLineEndings(t *testing.T) {
++	for name, body := range map[string]string{
++		"CRLF": "event: open\r\ndata: {}\r\n\r\ndata: message\r\n\r\n",
++		"CR":   "event: open\rdata: {}\r\rdata: message\r\r",
++		"BOM":  "\uFEFFevent: open\ndata: {}\n\ndata: message\n\n",
++	} {
++		t.Run(name, func(t *testing.T) {
++			srv := server(t, stream(body))
++			c := start(t, &Subscriber{URL: srv.URL})
++			eventually(t, c, 2)
++		})
++	}
++}
++
++func TestLineSplitter(t *testing.T) {
++	s := bufio.NewScanner(strings.NewReader("a\r\nb\rc\n\nd\r\r\ne"))
++	s.Split(newLineSplitter())
++	var lines []string
++	for s.Scan() {
++		lines = append(lines, s.Text())
++	}
++	assert.Equal(t, []string{"a", "b", "c", "", "d", "", "e"}, lines)
++}
++
++func TestLineSplitterCRAtChunkEnd(t *testing.T) {
++	// A "\r" at the end of the data ends the line immediately. The
++	// "\n" in the next data is skipped.
++	split := newLineSplitter()
++	advance, token, err := split([]byte("data: x\r"), false)
++	assert.Nil(t, err)
++	assert.Equal(t, 8, advance)
++	assert.Equal(t, "data: x", string(token))
++
++	advance, token, _ = split([]byte("\nnext\n"), false)
++	assert.Equal(t, 6, advance)
++	assert.Equal(t, "next", string(token))
++}
++
++func TestReconnectAfterClose(t *testing.T) {
++	var connections atomic.Int32
++	srv := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		connections.Add(1)
++		w.Header().Set("Content-Type", "text/event-stream")
++		// The server sends one event and closes the stream.
++		fmt.Fprint(w, "event: open\ndata: {}\n\n")
++	}))
++	c := start(t, &Subscriber{URL: srv.URL})
++	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
++		assert.GreaterOrEqual(ct, connections.Load(), int32(3))
++		assert.GreaterOrEqual(ct, c.n.Load(), int32(3))
++	}, 2*time.Second, 5*time.Millisecond)
++}
++
++func TestBackoffGrowsWithoutEvents(t *testing.T) {
++	// A server that accepts the connection and closes it without an
++	// event, as an error page of a captive portal does
++	var connections atomic.Int32
++	srv := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		connections.Add(1)
++		w.Header().Set("Content-Type", "text/event-stream")
++	}))
++	c := start(t, &Subscriber{URL: srv.URL, MinBackoff: 20 * time.Millisecond, MaxBackoff: 160 * time.Millisecond})
++	time.Sleep(700 * time.Millisecond)
++	// The waits are 20, 40, 80, 160, 160... ms, thus there are at most
++	// 7 connections in 700 ms. Without the backoff there are about 35.
++	assert.LessOrEqual(t, connections.Load(), int32(7))
++	assert.GreaterOrEqual(t, connections.Load(), int32(3))
++	assert.Equal(t, int32(0), c.n.Load())
++}
++
++func TestContentTypeIsChecked(t *testing.T) {
++	srv := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "text/html")
++		fmt.Fprint(w, "data: login page\n\n")
++	}))
++	c := start(t, &Subscriber{URL: srv.URL})
++	time.Sleep(100 * time.Millisecond)
++	assert.Equal(t, int32(0), c.n.Load())
++}
++
++func TestNoTriggerOnHTTPError(t *testing.T) {
++	srv := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.WriteHeader(http.StatusForbidden)
++	}))
++	c := start(t, &Subscriber{URL: srv.URL})
++	time.Sleep(100 * time.Millisecond)
++	assert.Equal(t, int32(0), c.n.Load())
++}
++
++func TestReconnectAfterIdleTimeout(t *testing.T) {
++	var connections atomic.Int32
++	srv := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		connections.Add(1)
++		stream("event: open\ndata: {}\n\n")(w, r)
++	}))
++	c := start(t, &Subscriber{URL: srv.URL, IdleTimeout: 50 * time.Millisecond})
++	assert.EventuallyWithT(t, func(ct *assert.CollectT) {
++		assert.GreaterOrEqual(ct, connections.Load(), int32(3))
++	}, 2*time.Second, 5*time.Millisecond)
++	// One trigger for the first event of each connection
++	n := c.n.Load()
++	assert.InDelta(t, connections.Load(), n, 1)
++}
++
++func TestIdleTimeoutError(t *testing.T) {
++	srv := server(t, stream(""))
++	s := &Subscriber{URL: srv.URL, IdleTimeout: 50 * time.Millisecond, Trigger: func() {}}
++	err := s.consume(context.Background(), func() {})
++	assert.True(t, errors.Is(err, errIdle), err)
++}
++
++func TestAccessToken(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "token")
++	assert.Nil(t, os.WriteFile(path, []byte("secret\n"), 0o600))
++	srv := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Header.Get("Authorization") != "Bearer secret" {
++			w.WriteHeader(http.StatusUnauthorized)
++			return
++		}
++		stream("event: open\ndata: {}\n\n")(w, r)
++	}))
++	c := start(t, &Subscriber{URL: srv.URL, AccessTokenPath: path})
++	eventually(t, c, 1)
++
++	c = start(t, &Subscriber{URL: srv.URL})
++	time.Sleep(100 * time.Millisecond)
++	assert.Equal(t, int32(0), c.n.Load())
++}
++
++func TestRedact(t *testing.T) {
++	assert.Equal(t, "https://ntfy.example/topic/sse", Redact("https://user:pass@ntfy.example/topic/sse?auth=secret#frag"))
++	assert.Equal(t, "https://ntfy.example/topic/sse", Redact("https://ntfy.example/topic/sse"))
++
++	err := redactError(&url.Error{Op: "Get", URL: "https://ntfy.example/t?auth=secret", Err: errors.New("refused")})
++	assert.NotContains(t, err.Error(), "secret")
++	assert.Contains(t, err.Error(), "refused")
++}
++
++func TestRunStopsWithContext(t *testing.T) {
++	srv := server(t, stream("event: open\ndata: {}\n\n"))
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan struct{})
++	s := &Subscriber{URL: srv.URL, Trigger: func() {}}
++	go func() {
++		s.Run(ctx)
++		close(done)
++	}()
++	time.Sleep(50 * time.Millisecond)
++	cancel()
++	select {
++	case <-done:
++	case <-time.After(2 * time.Second):
++		t.Fatal("Run did not return after the context was canceled")
++	}
++}
+diff --git a/internal/types/types.go b/internal/types/types.go
+index a2eafc1..7fbd0ba 100644
+--- a/internal/types/types.go
++++ b/internal/types/types.go
+@@ -13,12 +13,28 @@ type Remote struct {
+ 	Timeout  int      `yaml:"timeout"`
+ 	// The period to poll the remote in second
+ 	Poller Poller `yaml:"poller"`
++	// The event stream that triggers a fetch of the remote
++	Subscriber Subscriber `yaml:"subscriber"`
+ }
+ 
+ type Poller struct {
+ 	Period int `yaml:"period"`
+ }
+ 
++type Subscriber struct {
++	// The URL of a Server-Sent Events stream. Each event of type
++	// "message" triggers a fetch. An empty URL disables the subscriber.
++	URL  string         `yaml:"url"`
++	Auth SubscriberAuth `yaml:"auth"`
++	// The maximum time in seconds without data from the server before
++	// comin connects again. Zero uses the default value.
++	IdleTimeout int `yaml:"idle_timeout"`
++}
++
++type SubscriberAuth struct {
++	AccessTokenPath string `yaml:"access_token_path"`
++}
++
+ type GitConfig struct {
+ 	// The repository Path
+ 	Path string
+diff --git a/nix/module-options.nix b/nix/module-options.nix
+index ce56df7..033b43c 100644
+--- a/nix/module-options.nix
++++ b/nix/module-options.nix
+@@ -314,7 +314,73 @@ in
+                       type = types.int;
+                       default = 60;
+                       description = ''
+-                        The poller period in seconds.
++                        The poller period in seconds. Set it to 0 to disable
++                        the poller. When `subscriber.url` is set, the poller
++                        is only a fallback, thus a long period such as 3600
++                        is sufficient.
++                      '';
++                    };
++                  };
++                };
++              };
++              subscriber = mkOption {
++                default = { };
++                description = "The subscriber options.";
++                type = submodule {
++                  options = {
++                    url = mkOption {
++                      type = types.strMatching "(https?://.+)?";
++                      default = "";
++                      example = "https://ntfy.example.com/nix-config/sse?tags=push";
++                      description = ''
++                        The URL of a Server-Sent Events stream. Each event of
++                        type `message` triggers a fetch of this remote, thus a
++                        new commit is deployed without waiting for the poller.
++                        An empty URL disables the subscriber.
++
++                        For example, a forge webhook publishes each push to
++                        the ntfy topic `nix-config` with the tag `push`, and
++                        this URL subscribes to this topic. The `tags` query
++                        parameter is a ntfy feature: ntfy then sends only the
++                        messages with this tag.
++
++                        comin connects again when the stream stops, and it
++                        fetches after each connection because it does not
++                        receive the messages that are sent while it is not
++                        connected. The poller continues to run as a fallback.
++
++                        This URL is written to the Nix store. Do not put a
++                        secret in it, use `auth.access_token_path`.
++                      '';
++                    };
++                    auth = mkOption {
++                      default = { };
++                      description = "The authentication options of the subscriber.";
++                      type = submodule {
++                        options = {
++                          access_token_path = mkOption {
++                            type = types.str;
++                            default = "";
++                            description = ''
++                              The path of a file that contains a token. comin
++                              sends it in the `Authorization: Bearer` header.
++                              comin reads the file at each connection, thus
++                              the token is not written to the Nix store.
++                            '';
++                          };
++                        };
++                      };
++                    };
++                    idle_timeout = mkOption {
++                      type = types.ints.unsigned;
++                      default = 0;
++                      description = ''
++                        The maximum time in seconds without data from the
++                        server before comin connects again. 0 uses the
++                        default value of 120 seconds. Set it higher than the
++                        keepalive interval of the server (45 seconds for
++                        ntfy). If the server does not send keepalives, comin
++                        connects again and fetches after each timeout.
+                       '';
+                     };
+                   };

@@ -1,0 +1,274 @@
+From 11afd695cc36c704beb8da4dd5b53b5e5340b9c8 Mon Sep 17 00:00:00 2001
+From: Michal Pluta <michalpl2003@gmail.com>
+Date: Wed, 9 Dec 2026 22:50:33 +0000
+Subject: [PATCH] fix: evaluate a new commit that arrives during an evaluation
+
+
+When a new commit arrives during an evaluation or a build, comin does not evaluate it until another commit arrives or comin restarts. This applies the open upstream fix and adds a retry for any other failure to start an evaluation.
+
+- Keep the newest generation until its evaluation starts (upstream nlewo/comin#236, rebased)
+- Try the commit again on the next fetch if its evaluation cannot start
+- Set `isEvaluating` only after the evaluation starts
+
+Co-authored-by: dtvillafana <82293276+dtvillafana@users.noreply.github.com>
+Reviewed-on: https://git.mpluta.dev/mikey/comin/pulls/1
+---
+ internal/builder/builder.go      |  2 +-
+ internal/builder/builder_test.go | 35 ++++++++++++++-----
+ internal/manager/manager.go      |  4 +++
+ internal/store/generation.go     | 22 +++++++-----
+ internal/store/state.json        |  1 +
+ internal/store/store.go          |  5 +++
+ internal/store/store_test.go     | 59 ++++++++++++++++++++++++++++++++
+ 7 files changed, 110 insertions(+), 18 deletions(-)
+ create mode 100644 internal/store/state.json
+
+diff --git a/internal/builder/builder.go b/internal/builder/builder.go
+index 3424bcc..964eb9a 100644
+--- a/internal/builder/builder.go
++++ b/internal/builder/builder.go
+@@ -294,11 +294,11 @@ func (b *Builder) Eval(ctx context.Context, generation *protobuf.Generation) err
+ 	b.Stop()
+ 	b.mu.Lock()
+ 	defer b.mu.Unlock()
+-	b.isEvaluating.Store(true)
+ 
+ 	if err := b.store.GenerationEvalStarted(generation.Uuid); err != nil {
+ 		return err
+ 	}
++	b.isEvaluating.Store(true)
+ 	b.GenerationUuid = generation.Uuid
+ 
+ 	stdout, stderr := b.broker.GetLogger("evaluation", generation.Uuid)
+diff --git a/internal/builder/builder_test.go b/internal/builder/builder_test.go
+index 7300a4a..34fd757 100644
+--- a/internal/builder/builder_test.go
++++ b/internal/builder/builder_test.go
+@@ -186,24 +186,25 @@ func TestBuilderPreemption(t *testing.T) {
+ 	eMock := NewExecutorMock(false)
+ 	b := New(s, eMock, bk, "", "", "", "", false, 5*time.Second, 5*time.Second, 0, 30*time.Second, "")
+ 	generation1 := s.NewGeneration("", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-1"}, 0)
+-	_ = b.Eval(t.Context(), &generation1)
++	assert.Nil(t, b.Eval(t.Context(), &generation1))
+ 	assert.True(t, b.isEvaluating.Load())
+ 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+ 		g, _ := b.store.GenerationGet(b.GenerationUuid)
+ 		assert.Equal(c, "commit-1", g.Source.GetGit().SelectedCommitId)
+ 	}, 2*time.Second, 100*time.Millisecond)
+ 
+-	// Wait for the first evaluation to finish to avoid GC removing generation2
+-	eMock.evalDone <- struct{}{}
+-	<-b.EvaluationDone
+-
++	// Preempt the running evaluation with a newer generation.
+ 	generation2 := s.NewGeneration("", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-2"}, 0)
+-	_ = b.Eval(t.Context(), &generation2)
++	assert.Nil(t, b.Eval(t.Context(), &generation2))
+ 	assert.True(t, b.isEvaluating.Load())
+ 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+-		g, _ := b.store.GenerationGet(b.GenerationUuid)
++		g, err := b.store.GenerationGet(b.GenerationUuid)
++		assert.Nil(c, err)
+ 		assert.Equal(c, "commit-2", g.Source.GetGit().SelectedCommitId)
+ 	}, 2*time.Second, 100*time.Millisecond)
++	g1, err := b.store.GenerationGet(generation1.Uuid)
++	assert.Nil(t, err)
++	assert.Equal(t, store.EvalCanceled.String(), g1.EvalStatus)
+ }
+ 
+ func TestBuilderStop(t *testing.T) {
+@@ -301,7 +302,9 @@ func TestBuilderPreemptedBuildIsCanceledNotFailed(t *testing.T) {
+ 
+ 	// A newer commit lands while commit-1 is still building.
+ 	generation2 := s.NewGeneration("", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-2"}, 0)
+-	_ = b.Eval(ctx, &generation2)
++	assert.Nil(t, b.Eval(ctx, &generation2))
++	assert.True(t, b.isEvaluating.Load())
++	assert.Equal(t, generation2.Uuid, b.GenerationUuid)
+ 
+ 	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+ 		g, err := b.store.GenerationGet(gUUID)
+@@ -550,3 +553,19 @@ func TestBuilderDoesNotRetryWhenCancelled(t *testing.T) {
+ 
+ 	assert.False(t, retryScheduled, "build retry should NOT be scheduled when build is cancelled, but it was")
+ }
++
++func TestBuilderEvalErrorIsNotEvaluating(t *testing.T) {
++	tmp := t.TempDir()
++	bk := broker.New()
++	bk.Start()
++
++	s, err := store.New(bk, tmp+"/state.json", tmp+"/gcroots", 1, 1, 1)
++	assert.Nil(t, err)
++	eMock := NewExecutorMock(false)
++	b := New(s, eMock, bk, "", "", "", "", false, 5*time.Second, 5*time.Second, 0, 30*time.Second, "")
++	// The store does not have this generation, thus Eval fails.
++	unknown := protobuf.Generation{Uuid: "unknown"}
++	assert.Error(t, b.Eval(t.Context(), &unknown))
++	assert.False(t, b.isEvaluating.Load())
++	assert.Empty(t, b.GenerationUuid)
++}
+diff --git a/internal/manager/manager.go b/internal/manager/manager.go
+index 680da0f..99063fd 100644
+--- a/internal/manager/manager.go
++++ b/internal/manager/manager.go
+@@ -186,6 +186,10 @@ func (m *Manager) FetchAndBuild(ctx context.Context) {
+ 						err := m.Builder.Eval(ctx, &generation)
+ 						if err != nil {
+ 							logrus.Error(err)
++							// Forget the commit. The next fetch then
++							// tries to evaluate it again.
++							m.lastFetchedCommitId = ""
++							m.lastFetchedBranchIsTesting = nil
+ 						}
+ 					} else {
+ 						logrus.Infof("manager: the commit %s is not evaluated because it is not signed", rs.SelectedCommitId)
+diff --git a/internal/store/generation.go b/internal/store/generation.go
+index eed874a..ee6121a 100644
+--- a/internal/store/generation.go
++++ b/internal/store/generation.go
+@@ -112,18 +112,18 @@ func StringToBuildStatus(statusStr string) BuildStatus {
+ 	}
+ }
+ 
+-func (s *Store) NewGeneration(hostname, repositoryDir, systemAttr string, rs *protobuf.GitRepositoryStatus, buildAttemptsLimit int) (g protobuf.Generation) {
++func (s *Store) NewGeneration(hostname, repositoryDir, systemAttr string, rs *protobuf.GitRepositoryStatus, buildAttemptsLimit int) protobuf.Generation {
+ 	// Find the selected remote URL
+ 	selectedRemoteUrl := ""
+ 	for _, remote := range rs.Remotes {
+ 		if remote.Name == rs.SelectedRemoteName {
+ 			selectedRemoteUrl = remote.Url
+ 			break
+ 		}
+ 	}
+ 
+-	g = protobuf.Generation{
+-		Uuid:   uuid.New().String(),
++	g := &protobuf.Generation{
++		Uuid: uuid.New().String(),
+ 		Source: &protobuf.Source{
+ 			Source: &protobuf.Source_Git{
+ 				Git: &protobuf.Git{
+@@ -142,13 +142,17 @@ func (s *Store) NewGeneration(hostname, repositoryDir, systemAttr string, rs *pr
+ 				},
+ 			},
+ 		},
+-		EvalStatus:   EvalInit.String(),
+-		BuildStatus: BuildInit.String(),
+-		AttemptNumber: 0,
++		EvalStatus:         EvalInit.String(),
++		BuildStatus:        BuildInit.String(),
++		AttemptNumber:      0,
+ 		BuildAttemptsLimit: int32(buildAttemptsLimit),
+ 	}
+-	s.persisted.Generations = append(s.persisted.Generations, &g)
+-	return
++
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.persisted.Generations = append(s.persisted.Generations, g)
++	s.lastCreated = g
++	return *(proto.CloneOf(g))
+ }
+ 
+ func GenerationShow(g *protobuf.Generation) {
+@@ -200,7 +204,7 @@ func GenerationShow(g *protobuf.Generation) {
+ func (s *Store) generationsGC() {
+ 	alive := make([]*protobuf.Generation, 0)
+ 	for _, g := range s.persisted.Generations {
+-		if g == s.lastEvalStarted || g == s.lastEvalFinished || g == s.lastBuildStarted || g == s.lastBuildFinished {
++		if g == s.lastCreated || g == s.lastEvalStarted || g == s.lastEvalFinished || g == s.lastBuildStarted || g == s.lastBuildFinished {
+ 			alive = append(alive, g)
+ 		}
+ 	}
+diff --git a/internal/store/state.json b/internal/store/state.json
+new file mode 100644
+index 0000000..b18ee48
+--- /dev/null
++++ b/internal/store/state.json
+@@ -0,0 +1 @@
++{"deployments":[{"uuid":"1c80873c-e20e-4c7c-ba28-581faa26b71c","reason":"","generation":{"uuid":"2","source":null,"repository_path":"","repository_subdir":"","system_attr":"","hostname":"","selected_remote_url":"","selected_remote_name":"","selected_branch_name":"","selected_commit_id":"","selected_commit_msg":"","selected_branch_is_testing":null,"main_commit_id":"","main_remote_name":"","main_branch_name":"","eval_status":"","eval_started_at":null,"eval_ended_at":null,"eval_err":"","out_path":"","drv_path":"","machine_id":"","build_status":"","build_reason":"","build_started_at":null,"build_ended_at":null,"build_err":"","attempt_number":0,"build_attempts_limit":0},"started_at":null,"ended_at":null,"error_msg":"","restart_comin":null,"profile_path":"","status":"init","operation_submitted":"","operation":"","operation_reason":"","created_at":"2026-12-09T22:45:53.979411492Z","current_inhibitors":{},"new_inhibitors":{}},{"uuid":"fa16014e-c53c-45ed-8e93-5dc6e9892bdd","reason":"","generation":{"uuid":"1","source":null,"repository_path":"","repository_subdir":"","system_attr":"","hostname":"","selected_remote_url":"","selected_remote_name":"","selected_branch_name":"","selected_commit_id":"","selected_commit_msg":"","selected_branch_is_testing":null,"main_commit_id":"","main_remote_name":"","main_branch_name":"","eval_status":"","eval_started_at":null,"eval_ended_at":null,"eval_err":"","out_path":"","drv_path":"","machine_id":"","build_status":"","build_reason":"","build_started_at":null,"build_ended_at":null,"build_err":"","attempt_number":0,"build_attempts_limit":0},"started_at":null,"ended_at":null,"error_msg":"","restart_comin":null,"profile_path":"","status":"init","operation_submitted":"","operation":"","operation_reason":"","created_at":"2026-12-09T22:45:53.979261114Z","current_inhibitors":{},"new_inhibitors":{}},{"uuid":"7951b69c-4835-40d7-8539-344e999e99bf","reason":"Empty deployment because the booted storepath  has not be found in the deployment list","generation":{"uuid":"","source":null,"repository_path":"","repository_subdir":"","system_attr":"","hostname":"","selected_remote_url":"","selected_remote_name":"","selected_branch_name":"","selected_commit_id":"","selected_commit_msg":"","selected_branch_is_testing":null,"main_commit_id":"","main_remote_name":"","main_branch_name":"","eval_status":"","eval_started_at":null,"eval_ended_at":null,"eval_err":"","out_path":"","drv_path":"","machine_id":"","build_status":"","build_reason":"","build_started_at":null,"build_ended_at":null,"build_err":"","attempt_number":0,"build_attempts_limit":0},"started_at":null,"ended_at":null,"error_msg":"","restart_comin":null,"profile_path":"","status":"done","operation_submitted":"","operation":"boot","operation_reason":"","created_at":null,"current_inhibitors":{},"new_inhibitors":{}}],"generations":[],"deployment_switched":"7951b69c-4835-40d7-8539-344e999e99bf","deployment_booted":"7951b69c-4835-40d7-8539-344e999e99bf","deployments_boot_entry":["7951b69c-4835-40d7-8539-344e999e99bf"],"deployments_successful":["7951b69c-4835-40d7-8539-344e999e99bf"],"deployments_any":["1c80873c-e20e-4c7c-ba28-581faa26b71c","fa16014e-c53c-45ed-8e93-5dc6e9892bdd","7951b69c-4835-40d7-8539-344e999e99bf"],"deployer":{"is_suspended":false,"suspend_reason":""},"deployment_boot_entry_capacity":2,"deployment_successful_capacity":2,"deployment_any_capacity":5}
+\ No newline at end of file
+diff --git a/internal/store/store.go b/internal/store/store.go
+index bf629d2..cd31022 100644
+--- a/internal/store/store.go
++++ b/internal/store/store.go
+@@ -26,6 +26,11 @@ type Store struct {
+ 	successfulCapacity int
+ 	anyCapacity        int
+ 
++	// lastCreated is the most recently created generation, kept by
++	// generationsGC until a newer one is created so that a preempted
++	// evaluation or build finishing does not collect it before
++	// GenerationEvalStarted runs.
++	lastCreated       *protobuf.Generation
+ 	lastEvalStarted   *protobuf.Generation
+ 	lastEvalFinished  *protobuf.Generation
+ 	lastBuildStarted  *protobuf.Generation
+diff --git a/internal/store/store_test.go b/internal/store/store_test.go
+index 8b46bb0..8b20f7e 100644
+--- a/internal/store/store_test.go
++++ b/internal/store/store_test.go
+@@ -352,3 +352,62 @@ func TestLoadFailsInterruptedDeployment(t *testing.T) {
+ 	assert.Equal(t, StatusToString(Done), loaded.Status)
+ 	assert.Empty(t, loaded.ErrorMsg)
+ }
++
++func TestNewGenerationSurvivesPreemptedEvalGC(t *testing.T) {
++	tmp := t.TempDir()
++	bk := broker.New()
++	bk.Start()
++	s, err := New(bk, tmp+"/state.json", tmp+"/gcroots", 2, 2, 5)
++	assert.Nil(t, err)
++
++	running := s.NewGeneration("host", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-1"}, 0)
++	assert.Nil(t, s.GenerationEvalStarted(running.Uuid))
++
++	next := s.NewGeneration("host", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-2"}, 0)
++	// The preempted evaluation finishes and triggers generationsGC before
++	// GenerationEvalStarted is called for next.
++	assert.Nil(t, s.GenerationEvalFinished(running.Uuid, "", "", "", context.Canceled))
++
++	assert.Nil(t, s.GenerationEvalStarted(next.Uuid))
++}
++
++func TestNewGenerationSurvivesPreemptedBuildGC(t *testing.T) {
++	tmp := t.TempDir()
++	bk := broker.New()
++	bk.Start()
++	s, err := New(bk, tmp+"/state.json", tmp+"/gcroots", 2, 2, 5)
++	assert.Nil(t, err)
++
++	running := s.NewGeneration("host", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-1"}, 0)
++	assert.Nil(t, s.GenerationEvalStarted(running.Uuid))
++	assert.Nil(t, s.GenerationEvalFinished(running.Uuid, "drv", "out", "", nil))
++	assert.Nil(t, s.GenerationBuildStart(running.Uuid, "need to be built"))
++
++	next := s.NewGeneration("host", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-2"}, 0)
++	// The preempted build finishes and triggers generationsGC before
++	// GenerationEvalStarted is called for next.
++	assert.Nil(t, s.GenerationBuildFinished(running.Uuid, context.Canceled))
++
++	assert.Nil(t, s.GenerationEvalStarted(next.Uuid))
++}
++
++func TestSupersededNewGenerationIsGarbageCollected(t *testing.T) {
++	tmp := t.TempDir()
++	bk := broker.New()
++	bk.Start()
++	s, err := New(bk, tmp+"/state.json", tmp+"/gcroots", 2, 2, 5)
++	assert.Nil(t, err)
++
++	running := s.NewGeneration("host", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-1"}, 0)
++	assert.Nil(t, s.GenerationEvalStarted(running.Uuid))
++
++	superseded := s.NewGeneration("host", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-2"}, 0)
++	latest := s.NewGeneration("host", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-3"}, 0)
++
++	assert.Nil(t, s.GenerationEvalFinished(running.Uuid, "", "", "", context.Canceled))
++
++	_, err = s.GenerationGet(superseded.Uuid)
++	assert.Error(t, err)
++
++	assert.Nil(t, s.GenerationEvalStarted(latest.Uuid))
++}

@@ -1,0 +1,75 @@
+From fdcf4df15ffbe5f59300aca5fc5ff1f9d34e3a19 Mon Sep 17 00:00:00 2001
+From: Michal Pluta <michalpl2003@gmail.com>
+Date: Sat, 12 Dec 2026 00:48:18 +0000
+Subject: [PATCH] fix: hash the comin.service content without the file paths
+
+systemctl cat starts each unit file and drop-in with a comment line that
+shows its path. On NixOS, drop-ins that apply to all services, for example
+service.d, are in the system-units store path. This path changes on each
+deploy that changes a unit. Thus the hash of comin.service changes and
+comin restarts after the deploy, also when its unit did not change. The
+desktop client then loses the connection before the deployment event.
+
+Hash the systemctl cat output without the comment lines.
+---
+ internal/executor/utils.go      | 19 +++++++++++++++++--
+ internal/executor/utils_test.go | 15 +++++++++++++++
+ 2 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/internal/executor/utils.go b/internal/executor/utils.go
+index baea274..deb987c 100644
+--- a/internal/executor/utils.go
++++ b/internal/executor/utils.go
+@@ -221,12 +221,27 @@ func cominUnitFileHashLinux() string {
+ 		logrus.Infof("nix: command 'systemctl cat comin.service' fails with '%s'", err)
+ 		return ""
+ 	}
+-	sum := sha256.Sum256(stdout.Bytes())
+-	hash := fmt.Sprintf("%x", sum)
++	hash := unitContentHash(stdout.Bytes())
+ 	logrus.Infof("nix: the comin.service unit file sha256 is '%s'", hash)
+ 	return hash
+ }
+ 
++// unitContentHash returns the sha256 of the systemctl cat output without
++// the comment lines. systemctl cat starts each file with a comment line that
++// shows the file path.
++func unitContentHash(out []byte) string {
++	var content bytes.Buffer
++	for _, line := range strings.Split(string(out), "\n") {
++		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
++			continue
++		}
++		content.WriteString(line)
++		content.WriteString("\n")
++	}
++	sum := sha256.Sum256(content.Bytes())
++	return fmt.Sprintf("%x", sum)
++}
++
+ func cominUnitFileHashDarwin() string {
+ 	logrus.Infof("nix: generating the comin service plist file sha256: 'launchctl print system/com.github.nlewo.comin'")
+ 	cmd := exec.Command("/bin/launchctl", "print", "system/com.github.nlewo.comin")
+diff --git a/internal/executor/utils_test.go b/internal/executor/utils_test.go
+index 03eddde..8180049 100644
+--- a/internal/executor/utils_test.go
++++ b/internal/executor/utils_test.go
+@@ -278,3 +278,18 @@ func TestDeployFunctions(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestUnitContentHash(t *testing.T) {
++	unit := func(dropInDir string) []byte {
++		return []byte("# /etc/systemd/system/comin.service -> /nix/store/a-unit-comin.service/comin.service\n" +
++			"[Service]\nExecStart=/nix/store/b-comin/bin/comin run\n\n" +
++			"# " + dropInDir + "/service.d/10-alert.conf\n" +
++			"[Unit]\nOnFailure=alert@%N.service\n")
++	}
++	before := unitContentHash(unit("/nix/store/c-system-units"))
++	after := unitContentHash(unit("/nix/store/d-system-units"))
++	assert.Equal(t, before, after)
++
++	changed := unitContentHash(bytes.ReplaceAll(unit("/nix/store/c-system-units"), []byte("b-comin"), []byte("e-comin")))
++	assert.NotEqual(t, before, changed)
++}

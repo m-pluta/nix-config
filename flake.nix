@@ -41,8 +41,8 @@
       inputs.flake-parts.follows = "flake-parts";
     };
     comin = {
-      url = "git+https://git.mpluta.dev/mikey/comin.git";
-      inputs.nixpkgs.follows = "nixpkgs";
+      url = "github:nlewo/comin";
+      flake = false;
     };
     deploy-rs = {
       url = "github:serokell/deploy-rs";

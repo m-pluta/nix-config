@@ -1,0 +1,173 @@
+From 00b6adcae854b651d5f2489df41eca87b6db7d82 Mon Sep 17 00:00:00 2001
+From: Michal Pluta <michalpl2003@gmail.com>
+Date: Wed, 9 Dec 2026 22:51:06 +0000
+Subject: [PATCH] fix: keep desktop notifications running when comin restarts
+
+
+The desktop service stops each time that the comin service restarts, and its restart shows a notification again. This makes it connect to the agent again without a notification.
+
+- Continue to read the event stream after a failure instead of stopping
+- Show the pending reboot notification only one time for each reboot
+
+Reviewed-on: https://git.mpluta.dev/mikey/comin/pulls/2
+---
+ cmd/desktop.go      | 54 +++++++++++++++++++++++++++++++++------------
+ cmd/desktop_test.go | 44 ++++++++++++++++++++++++++++++++----
+ 2 files changed, 80 insertions(+), 18 deletions(-)
+
+diff --git a/cmd/desktop.go b/cmd/desktop.go
+index 34eae3b..50a60da 100644
+--- a/cmd/desktop.go
++++ b/cmd/desktop.go
+@@ -44,19 +44,34 @@ var desktopCmd = &cobra.Command{
+ 			if err != nil {
+ 				logrus.Fatal(err)
+ 			}
+-			ch := c.Stream(context.Background())
+-			for streamer := range ch {
+-				if streamer.FailureMsg != "" {
+-					log.Fatalf("failed to consume to the event stream: %s", streamer.FailureMsg)
+-				}
+-				if err := handler(streamer.Event); err != nil {
+-					log.Fatalf("handler error: %s", err)
+-				}
+-			}
++			consume(c.Stream(context.Background()))
+ 		}
+ 	},
+ }
+ 
++// consume reads the event stream until the stream channel is closed. The
++// client connects to the stream again when the agent restarts. A failure
++// message thus does not stop the notifications.
++func consume(ch <-chan client.Streamer) {
++	connected := true
++	for streamer := range ch {
++		if streamer.FailureMsg != "" {
++			if connected {
++				logrus.Warnf("lost the connection to the agent, connecting again: %s", streamer.FailureMsg)
++			}
++			connected = false
++			continue
++		}
++		if !connected {
++			logrus.Info("connected to the agent again")
++			connected = true
++		}
++		if err := handler(streamer.Event); err != nil {
++			log.Fatalf("handler error: %s", err)
++		}
++	}
++}
++
+ // setAppName sets the application name shown by the desktop environment
+ // for notifications. beeep uses "DefaultAppName" unless it is changed.
+ func setAppName(name string) {
+@@ -101,14 +116,24 @@ func scenario() {
+ 
+ const rebootRequiredMessage = "The machine needs to be rebooted to take the deployment into account."
+ 
++// rebootNotified is true when this client showed the reboot notification
++// for the reboot that is pending now.
++var rebootNotified bool
++
+ // pendingRebootMessage returns the notification to show for the state
+-// received when the event stream starts, or an empty string if no reboot
+-// is pending.
++// received when the event stream starts, or an empty string. The client
++// gets this state each time that it connects. Thus it shows the
++// notification only one time for each pending reboot.
+ func pendingRebootMessage(state *protobuf.State) string {
+-	if state.GetNeedToReboot().GetValue() {
+-		return rebootRequiredMessage
++	if !state.GetNeedToReboot().GetValue() {
++		rebootNotified = false
++		return ""
++	}
++	if rebootNotified {
++		return ""
+ 	}
+-	return ""
++	rebootNotified = true
++	return rebootRequiredMessage
+ }
+ 
+ func handler(event *protobuf.Event) error {
+@@ -159,6 +184,7 @@ func handler(event *protobuf.Event) error {
+ 			logrus.Errorf("unexpected deployment status: %s", dpl.Status)
+ 		}
+ 	case *protobuf.Event_RebootRequired_:
++		rebootNotified = true
+ 		message = rebootRequiredMessage
+ 	case *protobuf.Event_ManagerState_:
+ 		// The agent sends its state once when the stream starts. The
+diff --git a/cmd/desktop_test.go b/cmd/desktop_test.go
+index 0975535..f6c0a81 100644
+--- a/cmd/desktop_test.go
++++ b/cmd/desktop_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"testing"
+ 
+ 	"github.com/gen2brain/beeep"
++	"github.com/nlewo/comin/pkg/client"
+ 	"github.com/nlewo/comin/pkg/protobuf"
+ 	"github.com/stretchr/testify/assert"
+ 	"google.golang.org/protobuf/types/known/wrapperspb"
+@@ -28,18 +29,53 @@ func TestSetAppName(t *testing.T) {
+ }
+ 
+ func TestPendingRebootMessage(t *testing.T) {
++	pending := &protobuf.State{NeedToReboot: wrapperspb.Bool(true)}
++	notPending := &protobuf.State{NeedToReboot: wrapperspb.Bool(false)}
++
+ 	t.Run("reboot pending", func(t *testing.T) {
+-		state := &protobuf.State{NeedToReboot: wrapperspb.Bool(true)}
+-		assert.Equal(t, rebootRequiredMessage, pendingRebootMessage(state))
++		rebootNotified = false
++		assert.Equal(t, rebootRequiredMessage, pendingRebootMessage(pending))
+ 	})
+ 
+ 	t.Run("no reboot pending", func(t *testing.T) {
+-		state := &protobuf.State{NeedToReboot: wrapperspb.Bool(false)}
+-		assert.Empty(t, pendingRebootMessage(state))
++		rebootNotified = false
++		assert.Empty(t, pendingRebootMessage(notPending))
+ 	})
+ 
+ 	t.Run("unset", func(t *testing.T) {
++		rebootNotified = false
+ 		assert.Empty(t, pendingRebootMessage(&protobuf.State{}))
+ 		assert.Empty(t, pendingRebootMessage(nil))
+ 	})
++
++	t.Run("reconnect does not repeat the notification", func(t *testing.T) {
++		rebootNotified = false
++		assert.Equal(t, rebootRequiredMessage, pendingRebootMessage(pending))
++		assert.Empty(t, pendingRebootMessage(pending))
++	})
++
++	t.Run("no notification after the RebootRequired event", func(t *testing.T) {
++		rebootNotified = false
++		e := protobuf.Event{Type: &protobuf.Event_RebootRequired_{RebootRequired: &protobuf.Event_RebootRequired{}}}
++		assert.Nil(t, handler(&e))
++		assert.Empty(t, pendingRebootMessage(pending))
++	})
++
++	t.Run("a new reboot after a reboot gives a notification", func(t *testing.T) {
++		rebootNotified = false
++		assert.Equal(t, rebootRequiredMessage, pendingRebootMessage(pending))
++		assert.Empty(t, pendingRebootMessage(notPending))
++		assert.Equal(t, rebootRequiredMessage, pendingRebootMessage(pending))
++	})
++}
++
++func TestConsumeContinuesAfterFailure(t *testing.T) {
++	ch := make(chan client.Streamer, 3)
++	ch <- client.Streamer{FailureMsg: "server closed stream: EOF"}
++	ch <- client.Streamer{FailureMsg: "failed to connect to the stream"}
++	ch <- client.Streamer{Event: &protobuf.Event{Type: &protobuf.Event_EvalStartedType{}}}
++	close(ch)
++	// consume returns when the channel is closed. It does not stop the
++	// process at the first failure.
++	consume(ch)
+ }

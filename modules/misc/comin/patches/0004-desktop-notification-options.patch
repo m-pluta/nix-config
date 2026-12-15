@@ -1,0 +1,329 @@
+From 17c114736c3984df502c600bdb72ba570bdfa23c Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Tue, 15 Dec 2026 00:32:29 +0000
+Subject: [PATCH] feat: set each desktop notification with a boolean option
+
+Let users choose which desktop notifications to show, and keep new notification kinds on by default.
+
+- Add one boolean option for each kind under `desktop.notifications`, true by default
+- Add the `--disable-notifications` flag to `comin desktop`
+- Escape the arguments of the desktop service for systemd
+---
+ cmd/desktop.go         | 88 +++++++++++++++++++++++++++++++++++-------
+ cmd/desktop_test.go    | 41 ++++++++++++++++++++
+ nix/module-options.nix | 35 +++++++++++++++++
+ nix/module.nix         | 15 ++++++-
+ 4 files changed, 163 insertions(+), 16 deletions(-)
+
+diff --git a/cmd/desktop.go b/cmd/desktop.go
+index 50a60da..360ebd3 100644
+--- a/cmd/desktop.go
++++ b/cmd/desktop.go
+@@ -4,31 +4,89 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"log"
++	"slices"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/gen2brain/beeep"
+ 	"github.com/nlewo/comin/internal/builder"
+ 	"github.com/nlewo/comin/pkg/client"
+ 	"github.com/nlewo/comin/pkg/protobuf"
+ 	"github.com/nlewo/comin/internal/store"
+ 	"github.com/sirupsen/logrus"
+ 	"github.com/spf13/cobra"
+ )
+ 
+ var title string
+ 
++// The kinds of notification that a user can select.
++const (
++	notifyStarted            = "started"
++	notifySuspend            = "suspend"
++	notifyEvalFailed         = "eval-failed"
++	notifyBuildStarted       = "build-started"
++	notifyBuildFailed        = "build-failed"
++	notifyDeploymentStarted  = "deployment-started"
++	notifyDeploymentFinished = "deployment-finished"
++	notifyDeploymentFailed   = "deployment-failed"
++	notifyRebootRequired     = "reboot-required"
++)
++
++var allNotifications = []string{
++	notifyStarted,
++	notifySuspend,
++	notifyEvalFailed,
++	notifyBuildStarted,
++	notifyBuildFailed,
++	notifyDeploymentStarted,
++	notifyDeploymentFinished,
++	notifyDeploymentFailed,
++	notifyRebootRequired,
++}
++
++// disabledNotifications contains the kinds of notification not to show.
++// All the other kinds are shown, thus a kind that is added later is
++// shown by default.
++var disabledNotifications = map[string]bool{}
++
++// setDisabledNotifications sets the kinds of notification not to show.
++// It returns an error if a kind is not known.
++func setDisabledNotifications(kinds []string) error {
++	disabled := map[string]bool{}
++	for _, kind := range kinds {
++		if !slices.Contains(allNotifications, kind) {
++			return fmt.Errorf("unknown notification %q, the valid notifications are: %s", kind, strings.Join(allNotifications, ", "))
++		}
++		disabled[kind] = true
++	}
++	disabledNotifications = disabled
++	return nil
++}
++
++// notify shows the message if the kind of notification is not disabled.
++func notify(kind, message string) error {
++	if message == "" || disabledNotifications[kind] {
++		return nil
++	}
++	return beeep.Notify(title, message, []byte{})
++}
++
+ var desktopCmd = &cobra.Command{
+ 	Use:   "desktop",
+ 	Short: "Send desktop notifications ",
+ 	Args:  cobra.MinimumNArgs(0),
+ 	Run: func(cmd *cobra.Command, args []string) {
+ 		unixSocketPath, _ := cmd.Flags().GetString("unix-socket-path")
+ 		title, _ := cmd.Flags().GetString("title")
+ 		if debug {
+ 			logrus.SetLevel(logrus.DebugLevel)
+ 		}
+ 		setAppName(title)
+-		err := beeep.Notify(title, "Agent desktop notifications started.", []byte{})
++		disabled, _ := cmd.Flags().GetStringSlice("disable-notifications")
++		if err := setDisabledNotifications(disabled); err != nil {
++			logrus.Fatal(err)
++		}
++		err := notify(notifyStarted, "Agent desktop notifications started.")
+ 		if err != nil {
+ 			logrus.Warnf("failed to send the startup notification: %s", err)
+ 		}
+@@ -137,74 +195,74 @@ func pendingRebootMessage(state *protobuf.State) string {
+ }
+ 
+ func handler(event *protobuf.Event) error {
+-	var message string
++	var kind, message string
+ 	logrus.Debugf("received event: %s", event)
+ 	switch v := event.Type.(type) {
+ 	default:
+ 		logrus.Errorf("unexpected type %T", v)
+ 	case *protobuf.Event_Suspend_:
+-		message = "The agent is suspended."
++		kind, message = notifySuspend, "The agent is suspended."
+ 	case *protobuf.Event_Resume_:
+-		message = "The agent is resumed."
++		kind, message = notifySuspend, "The agent is resumed."
+ 	case *protobuf.Event_EvalStartedType:
+ 	case *protobuf.Event_EvalFinishedType:
+ 		dpl := event.Type.(*protobuf.Event_EvalFinishedType).EvalFinishedType.Generation
+ 		switch dpl.EvalStatus {
+ 		case "failed":
+-			message = "The evaluation has failed."
++			kind, message = notifyEvalFailed, "The evaluation has failed."
+ 		case "evaluated":
+ 		default:
+ 			logrus.Errorf("unexpected evaluation status: %s", dpl.EvalStatus)
+ 		}
+ 	case *protobuf.Event_BuildStartedType:
+ 		g := event.Type.(*protobuf.Event_BuildStartedType).BuildStartedType.Generation
+ 		if g.BuildReason == builder.BuildReasonNeedBuild {
+ 			git := getGitFromGeneration(g)
++			kind = notifyBuildStarted
+ 			message = fmt.Sprintf("A new commit from %s/%s is building.", git.SelectedRemoteName, git.SelectedBranchName)
+ 		}
+ 	case *protobuf.Event_BuildFinishedType:
+ 		dpl := event.Type.(*protobuf.Event_BuildFinishedType).BuildFinishedType.Generation
+ 		switch dpl.BuildStatus {
+ 		case "failed":
+-			message = "The build has failed."
++			kind, message = notifyBuildFailed, "The build has failed."
+ 		case "built":
+ 		default:
+ 			logrus.Errorf("unexpected deployment status: %s", dpl.BuildStatus)
+ 		}
+ 	case *protobuf.Event_DeploymentStartedType:
+-		message = "A deployment started."
++		kind, message = notifyDeploymentStarted, "A deployment started."
+ 	case *protobuf.Event_DeploymentFinishedType:
+ 		dpl := event.Type.(*protobuf.Event_DeploymentFinishedType).DeploymentFinishedType.Deployment
+ 		switch dpl.Status {
+ 		case "done":
+-			message = "The deployment is finished."
++			kind, message = notifyDeploymentFinished, "The deployment is finished."
+ 		case "failed":
+-			message = "The deployment has failed."
++			kind, message = notifyDeploymentFailed, "The deployment has failed."
+ 		default:
+ 			logrus.Errorf("unexpected deployment status: %s", dpl.Status)
+ 		}
+ 	case *protobuf.Event_RebootRequired_:
+ 		rebootNotified = true
+-		message = rebootRequiredMessage
++		kind, message = notifyRebootRequired, rebootRequiredMessage
+ 	case *protobuf.Event_ManagerState_:
+ 		// The agent sends its state once when the stream starts. The
+ 		// RebootRequired event can be published while this client is not
+ 		// connected (for instance when the deployment restarts comin), so
+ 		// the state is the only place to learn that a reboot is pending.
++		kind = notifyRebootRequired
+ 		message = pendingRebootMessage(v.ManagerState.GetState())
+ 	}
+-	if message != "" {
+-		err := beeep.Notify(title, message, []byte{})
+-		if err != nil {
+-			logrus.Errorf("failed to send the notification: %s", err)
+-		}
++	if err := notify(kind, message); err != nil {
++		logrus.Errorf("failed to send the notification: %s", err)
+ 	}
+ 	return nil
+ }
+ 
+ func init() {
+ 	desktopCmd.Flags().StringVarP(&title, "title", "", "comin", "the notification title")
+ 	desktopCmd.Flags().StringP("unix-socket-path", "", "/run/comin-grpc.sock", "the GRPC Unix socket path")
++	desktopCmd.Flags().StringSlice("disable-notifications", nil, fmt.Sprintf("the notifications not to show, separated by commas (%s)", strings.Join(allNotifications, ", ")))
+ 	desktopCmd.Flags().BoolP("test", "", false, "do not get events from the agent but from predefined scenari")
+ 	rootCmd.AddCommand(desktopCmd)
+ }
+diff --git a/cmd/desktop_test.go b/cmd/desktop_test.go
+index f6c0a81..dc97b00 100644
+--- a/cmd/desktop_test.go
++++ b/cmd/desktop_test.go
+@@ -79,3 +79,44 @@ func TestConsumeContinuesAfterFailure(t *testing.T) {
+ 	// process at the first failure.
+ 	consume(ch)
+ }
++
++func TestSetDisabledNotifications(t *testing.T) {
++	old := disabledNotifications
++	t.Cleanup(func() { disabledNotifications = old })
++
++	t.Run("known kinds", func(t *testing.T) {
++		assert.Nil(t, setDisabledNotifications([]string{notifyStarted, notifySuspend}))
++		assert.True(t, disabledNotifications[notifyStarted])
++		assert.True(t, disabledNotifications[notifySuspend])
++		assert.False(t, disabledNotifications[notifyDeploymentFinished])
++	})
++
++	t.Run("unknown kind", func(t *testing.T) {
++		assert.Error(t, setDisabledNotifications([]string{"foo"}))
++	})
++
++	t.Run("disabled kind is not sent", func(t *testing.T) {
++		assert.Nil(t, setDisabledNotifications([]string{notifyStarted}))
++		// beeep is not called, thus there is no error without a
++		// notification server.
++		assert.Nil(t, notify(notifyStarted, "message"))
++	})
++}
++
++func TestDisableNotificationsFlag(t *testing.T) {
++	flag := desktopCmd.Flags().Lookup("disable-notifications")
++	t.Cleanup(func() { _ = flag.Value.(interface{ Replace([]string) error }).Replace(nil); flag.Changed = false })
++
++	t.Run("default disables no kind", func(t *testing.T) {
++		got, err := desktopCmd.Flags().GetStringSlice("disable-notifications")
++		assert.Nil(t, err)
++		assert.Empty(t, got)
++	})
++
++	t.Run("list of kinds", func(t *testing.T) {
++		assert.Nil(t, desktopCmd.Flags().Parse([]string{"--disable-notifications=started,suspend"}))
++		got, err := desktopCmd.Flags().GetStringSlice("disable-notifications")
++		assert.Nil(t, err)
++		assert.Equal(t, []string{notifyStarted, notifySuspend}, got)
++	})
++}
+diff --git a/nix/module-options.nix b/nix/module-options.nix
+index bc36f60..ce56df7 100644
+--- a/nix/module-options.nix
++++ b/nix/module-options.nix
+@@ -455,6 +455,41 @@ in
+             default = "comin";
+             description = "The notification title.";
+           };
++          notifications = mkOption {
++            default = { };
++            example = {
++              started = false;
++              suspend = false;
++            };
++            description = ''
++              The notifications that the desktop service shows. All the
++              notifications are shown by default. Set a notification to
++              `false` to disable it.
++            '';
++            type = submodule {
++              options =
++                mapAttrs
++                  (
++                    kind: event:
++                    mkOption {
++                      type = bool;
++                      default = true;
++                      description = "Whether to show a notification when ${event}.";
++                    }
++                  )
++                  {
++                    started = "the desktop service starts";
++                    suspend = "the agent is suspended or resumed";
++                    eval-failed = "an evaluation fails";
++                    build-started = "the build of a new commit starts";
++                    build-failed = "a build fails";
++                    deployment-started = "a deployment starts";
++                    deployment-finished = "a deployment is finished";
++                    deployment-failed = "a deployment fails";
++                    reboot-required = "the machine must be rebooted to apply a deployment";
++                  };
++            };
++          };
+         };
+         retention = mkOption {
+           description = "The deployments and profiles retention policyes.";
+diff --git a/nix/module.nix b/nix/module.nix
+index cb5da4f..b277b19 100644
+--- a/nix/module.nix
++++ b/nix/module.nix
+@@ -3,6 +3,7 @@
+   config,
+   pkgs,
+   lib,
++  utils,
+   ...
+ }:
+ let
+@@ -61,7 +62,19 @@ in
+       wantedBy = [ "graphical-session.target" ];
+       path = [ pkgs.libnotify ];
+       serviceConfig = {
+-        ExecStart = ''${lib.getExe package} desktop --title "${cfg.services.comin.desktop.title}"'';
++        ExecStart =
++          let
++            disabled = lib.attrNames (lib.filterAttrs (_: enabled: !enabled) cfg.services.comin.desktop.notifications);
++          in
++          utils.escapeSystemdExecArgs (
++            [
++              (lib.getExe package)
++              "desktop"
++              "--title"
++              cfg.services.comin.desktop.title
++            ]
++            ++ lib.optional (disabled != [ ]) "--disable-notifications=${lib.concatStringsSep "," disabled}"
++          );
+       };
+     };
+ 

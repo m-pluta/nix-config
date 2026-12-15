@@ -3,18 +3,35 @@
   config,
   inputs,
   keys,
+  lib,
   pkgs,
   ...
 }:
 let
   forge = "git.${config.homelab.mainDomain}";
   key = "/etc/ssh/ssh_host_ed25519_key";
+
+  patches = map (name: ./patches + "/${name}") (
+    lib.attrNames (
+      lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".patch" name) (
+        builtins.readDir ./patches
+      )
+    )
+  );
+
+  # The imports need this source, and `pkgs` is not available in them.
+  src = inputs.nixpkgs.legacyPackages.x86_64-linux.applyPatches {
+    name = "comin-patched";
+    src = inputs.comin;
+    inherit patches;
+  };
 in
 {
-  imports = [ inputs.comin.nixosModules.default ];
+  imports = [ (lib.modules.importApply (src + "/nix/module.nix") { self.packages = { }; }) ];
 
   services.comin = {
     enable = true;
+    package = pkgs.callPackage (src + "/nix/package.nix") { };
     remotes = [
       {
         name = "origin";
