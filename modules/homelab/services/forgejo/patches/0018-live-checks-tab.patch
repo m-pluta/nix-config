@@ -17,7 +17,7 @@ index b8dcf2f..09ff722 100644
  				{{range .CheckRuns}}
  				<div class="pull-checks-run">
 diff --git a/web_src/js/features/repo-pull-checks.js b/web_src/js/features/repo-pull-checks.js
-index 78a0ea0..8c63f7e 100644
+index 78a0ea0..ad5b603 100644
 --- a/web_src/js/features/repo-pull-checks.js
 +++ b/web_src/js/features/repo-pull-checks.js
 @@ -1,7 +1,11 @@
@@ -33,7 +33,7 @@ index 78a0ea0..8c63f7e 100644
  const MIN_BOX_WIDTH = 200;
  const MAX_BOX_WIDTH = 320;
  const MIN_GAP = 64;
-@@ -135,6 +139,68 @@ function setupGraph(graph) {
+@@ -135,6 +139,69 @@ function setupGraph(graph) {
    initGraph(graph);
  }
  
@@ -69,7 +69,8 @@ index 78a0ea0..8c63f7e 100644
 +        const summary = root.querySelector('.pull-checks-summary');
 +        const selected = root.querySelector('.pull-checks-run-title.selected');
 +        const url = summary && selected ? selected.href : window.location.href;
-+        const response = await GET(url);
++        // The cache of the browser must not give an old copy of the page
++        const response = await GET(url, {cache: 'no-store'});
 +        if (!response.ok) break;
 +        const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
 +        const newRoot = doc.querySelector('.pull-checks');
@@ -102,7 +103,7 @@ index 78a0ea0..8c63f7e 100644
  // Counts up the time of the runs and jobs that run. The server gives the seconds at the time it made the page in
  // data-timer-seconds, and the page counts from there with its own clock, so it needs no message from the server.
  function startTimers() {
-@@ -182,4 +248,5 @@ export function initRepoPullChecks() {
+@@ -182,4 +249,5 @@ export function initRepoPullChecks() {
    const root = document.querySelector('.pull-checks');
    if (root) initRunActions(root);
    for (const graph of document.querySelectorAll('.pull-checks-graph')) setupGraph(graph);

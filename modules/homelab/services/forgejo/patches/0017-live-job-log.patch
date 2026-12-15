@@ -4,7 +4,7 @@ The job view uses the events and does not poll the log. It fetches the artifacts
 
 ---
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index 38f8cd2..f75db77 100644
+index 66b0317..7855af0 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
 @@ -6,6 +6,7 @@ import {toggleElem} from '../utils/dom.js';
@@ -84,7 +84,7 @@ index 38f8cd2..f75db77 100644
        await this.loadJob();
      },
  
-@@ -396,9 +415,12 @@ export default {
+@@ -403,9 +422,12 @@ export default {
                // but just in case, we'll ensure initializationData can only be used once and go to the network on retry
                initializationData = undefined;
              } else {
@@ -98,7 +98,7 @@ index 38f8cd2..f75db77 100644
                ]);
              }
            } catch (err) {
-@@ -452,13 +474,10 @@ export default {
+@@ -459,13 +481,10 @@ export default {
          }
  
          if (this.run.done) {
@@ -115,7 +115,7 @@ index 38f8cd2..f75db77 100644
          }
        } finally {
          this.loading = false;
-@@ -590,7 +609,7 @@ export default {
+@@ -597,7 +616,7 @@ export default {
  };
  </script>
  <template>
@@ -126,15 +126,22 @@ index 38f8cd2..f75db77 100644
          <!-- eslint-disable-next-line vue/no-v-html -->
 diff --git a/web_src/js/modules/actions-live.js b/web_src/js/modules/actions-live.js
 new file mode 100644
-index 0000000..d2775e3
+index 0000000..4623df5
 --- /dev/null
 +++ b/web_src/js/modules/actions-live.js
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,54 @@
 +// Tells a page when a run or a job of a repository changed, by a WebSocket that the server keeps open.
 +// The page asks for the new state when it gets the call. This does not poll: nothing is sent unless something changed.
 +//
 +// onChange(events) is called with the list of events, or with null after a new connection, because the page could have
 +// missed events while it had no connection.
++
++// A page that the back or forward button shows can be an old copy from the cache of the browser. It has the state of the
++// time when it was made, so it must ask for the new state at once.
++function isFromHistory() {
++  return performance.getEntriesByType?.('navigation')?.[0]?.type === 'back_forward';
++}
++
 +export function watchActions(actionsURL, onChange) {
 +  const handle = {socket: null, timer: null, closed: false, attempt: 0, opened: false};
 +  if (typeof WebSocket === 'undefined') return {close() {}};
@@ -147,8 +154,8 @@ index 0000000..d2775e3
 +
 +    socket.addEventListener('open', () => {
 +      handle.attempt = 0;
-+      // The first connection is made with a page that is up to date.
-+      if (handle.opened) onChange(null);
++      // The first connection is made with a page that is up to date, unless the page comes from the history.
++      if (handle.opened || isFromHistory()) onChange(null);
 +      handle.opened = true;
 +    });
 +    socket.addEventListener('message', (event) => {

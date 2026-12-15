@@ -52,7 +52,7 @@ index 960b6c9..5fc491c 100644
  			if job.Status == actions_model.StatusFailure || job.Status == actions_model.StatusCancelled {
  				hasFailedJob = true
 diff --git a/routers/web/repo/actions/view.go b/routers/web/repo/actions/view.go
-index 728610a..7e75636 100644
+index de5fa88..512e6df 100644
 --- a/routers/web/repo/actions/view.go
 +++ b/routers/web/repo/actions/view.go
 @@ -213,6 +213,9 @@ type ViewJob struct {
@@ -65,17 +65,17 @@ index 728610a..7e75636 100644
  }
  
  type ViewCommit struct {
-@@ -239,6 +242,9 @@ type ViewJobStep struct {
- 	Summary  string `json:"summary"`
- 	Duration string `json:"duration"`
+@@ -241,6 +244,9 @@ type ViewJobStep struct {
  	Status   string `json:"status"`
+ 	// HasLog tells if the step has log lines, so the page shows the button that copies the log only for a step with a log
+ 	HasLog bool `json:"hasLog"`
 +	// While the step runs, the page counts the seconds up from this value, so it does not wait for the next message
 +	Running         bool  `json:"running"`
 +	DurationSeconds int64 `json:"durationSeconds"`
  }
  
  type ViewStepLog struct {
-@@ -310,6 +316,14 @@ func getRunBranch(ctx *app_context.Context, run *actions_model.ActionRun) ViewBr
+@@ -312,6 +318,14 @@ func getRunBranch(ctx *app_context.Context, run *actions_model.ActionRun) ViewBr
  	return branch
  }
  
@@ -90,7 +90,7 @@ index 728610a..7e75636 100644
  func getViewResponse(ctx *app_context.Context, req *ViewRequest, runIndex, jobIndex, attemptNumber int64) *ViewResponse {
  	current, jobs := getRunJobs(ctx, runIndex, jobIndex)
  	if ctx.Written() {
-@@ -355,6 +369,9 @@ func getViewResponse(ctx *app_context.Context, req *ViewRequest, runIndex, jobIn
+@@ -357,6 +371,9 @@ func getViewResponse(ctx *app_context.Context, req *ViewRequest, runIndex, jobIn
  			Status:   v.Status.String(),
  			CanRerun: canBeRerun && ctx.Repo.CanWrite(unit.TypeActions),
  			Duration: v.Duration().String(),
@@ -100,10 +100,10 @@ index 728610a..7e75636 100644
  		})
  	}
  
-@@ -435,6 +452,9 @@ func getViewResponse(ctx *app_context.Context, req *ViewRequest, runIndex, jobIn
- 			Summary:  v.Name,
+@@ -438,6 +455,9 @@ func getViewResponse(ctx *app_context.Context, req *ViewRequest, runIndex, jobIn
  			Duration: v.Duration().String(),
  			Status:   v.Status.String(),
+ 			HasLog:   v.LogLength > 0,
 +
 +			Running:         v.Status == actions_model.StatusRunning,
 +			DurationSeconds: runningSeconds(v.Status, v.Duration()),
@@ -111,10 +111,10 @@ index 728610a..7e75636 100644
  	}
  
 diff --git a/routers/web/repo/actions/view_test.go b/routers/web/repo/actions/view_test.go
-index 50b8a7b..54c9f09 100644
+index 85b051c..05afb82 100644
 --- a/routers/web/repo/actions/view_test.go
 +++ b/routers/web/repo/actions/view_test.go
-@@ -378,17 +378,26 @@ func TestActionsViewViewPost(t *testing.T) {
+@@ -378,19 +378,28 @@ func TestActionsViewViewPost(t *testing.T) {
  
  			// `Duration` field is dynamic based upon current time, so eliminate it from comparison -- but check that it
  			// has the right format at least.
@@ -131,6 +131,8 @@ index 50b8a7b..54c9f09 100644
  				}
  				for _, step := range vr.State.CurrentJob.Steps {
  					step.Duration = ""
+ 					// `HasLog` depends on the log of the fixtures, which these tests do not check
+ 					step.HasLog = false
 +					if isActual {
 +						assert.Equal(t, step.Status == "running", step.Running)
 +					}
@@ -167,7 +169,7 @@ index fc6232e..b8dcf2f 100644
  									{{end}}
  								</div>
 diff --git a/web_src/js/components/RepoActionView.vue b/web_src/js/components/RepoActionView.vue
-index 84b1ec2..38f8cd2 100644
+index b440656..66b0317 100644
 --- a/web_src/js/components/RepoActionView.vue
 +++ b/web_src/js/components/RepoActionView.vue
 @@ -6,6 +6,7 @@ import {toggleElem} from '../utils/dom.js';
@@ -233,7 +235,7 @@ index 84b1ec2..38f8cd2 100644
      // show/hide the step logs for a step
      toggleStepLogs(idx) {
        this.currentJobStepsStates[idx].expanded = !this.currentJobStepsStates[idx].expanded;
-@@ -411,6 +443,14 @@ export default {
+@@ -418,6 +450,14 @@ export default {
            await this.appendLogs(logs.step, logs.lines, logs.started);
          }
  
@@ -248,7 +250,7 @@ index 84b1ec2..38f8cd2 100644
          if (this.run.done) {
            if (this.intervalID) {
              clearInterval(this.intervalID);
-@@ -626,7 +666,7 @@ export default {
+@@ -633,7 +673,7 @@ export default {
                </div>
                <span class="job-brief-item-right">
                  <SvgIcon name="octicon-sync" role="button" :data-tooltip-content="locale.rerun" class="job-brief-rerun tw-mx-3" :class="{'link-action': !checksURL}" :data-url="`${run.link}/jobs/${index}/rerun`" @click.stop.prevent="checksURL && rerunInChecks(`${run.link}/jobs/${index}/rerun`)" v-if="job.canRerun"/>
@@ -257,7 +259,7 @@ index 84b1ec2..38f8cd2 100644
                </span>
              </a>
            </div>
-@@ -713,7 +753,7 @@ export default {
+@@ -720,7 +760,7 @@ export default {
          </div>
          <ActionJobStepList
            ref="stepList"
