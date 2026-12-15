@@ -4,7 +4,7 @@ Move the markup of the job view from view.tmpl to view_component.tmpl, and the d
 
 ---
 diff --git a/routers/web/repo/actions/view.go b/routers/web/repo/actions/view.go
-index b950fd7..32b1939 100644
+index 633ce77..1ea1e23 100644
 --- a/routers/web/repo/actions/view.go
 +++ b/routers/web/repo/actions/view.go
 @@ -60,9 +60,17 @@ func View(ctx *app_context.Context) {
