@@ -14,7 +14,9 @@ let
   # need come first, and the patches for the pull request "Checks" tab and its live updates come last.
   patches = map (name: ./patches + "/${name}") (
     lib.attrNames (
-      lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".patch" name) (builtins.readDir ./patches)
+      lib.filterAttrs (name: type: type == "regular" && lib.hasSuffix ".patch" name) (
+        builtins.readDir ./patches
+      )
     )
   );
   # nixpkgs builds the frontend from the unpatched source, so patches to it need their
