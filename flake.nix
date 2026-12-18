@@ -10,6 +10,10 @@
     };
     # For Immich only, until its machine learning builds on stable
     nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable-small";
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     flake-parts = {
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";

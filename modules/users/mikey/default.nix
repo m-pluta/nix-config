@@ -16,6 +16,8 @@ in
     inputs.nix-index-database.homeModules.nix-index
     ./home.nix
     ./age.nix
+    inputs.rex.homeModules.default
+    ./rex.nix
   ]
   ++ lib.optional (builtins.pathExists hostHome) hostHome;
 
@@ -25,6 +27,8 @@ in
       mikey = {
         uid = 1000;
         isNormalUser = true;
+        # Keeps the Rex user server running without an open login
+        linger = true;
         description = "Michal Pluta";
         hashedPasswordFile = config.age.secrets.user-password-mikey.path;
         extraGroups = [
