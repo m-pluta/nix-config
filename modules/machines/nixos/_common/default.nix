@@ -43,6 +43,16 @@ in
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
+      KexAlgorithms = [
+        "mlkem768x25519-sha256"
+        "sntrup761x25519-sha512"
+        "sntrup761x25519-sha512@openssh.com"
+        "curve25519-sha256"
+        "curve25519-sha256@libssh.org"
+        "diffie-hellman-group-exchange-sha256"
+        # RexPocket uses JSch, which has no curve25519
+        "diffie-hellman-group16-sha512"
+      ];
       ClientAliveInterval = lib.mkDefault 60;
       ClientAliveCountMax = lib.mkDefault 5;
     };
