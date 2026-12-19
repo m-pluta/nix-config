@@ -9,6 +9,7 @@
       pkgs.age
       pkgs.bat
       pkgs.chezmoi
+      pkgs.claude-code
       pkgs.difftastic
       pkgs.direnv
       pkgs.eza
