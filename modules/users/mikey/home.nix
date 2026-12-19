@@ -10,6 +10,7 @@
       pkgs.bat
       pkgs.chezmoi
       pkgs.claude-code
+      pkgs.codex
       pkgs.difftastic
       pkgs.direnv
       pkgs.eza
@@ -20,6 +21,7 @@
       inputs.helix.packages.${pkgs.stdenv.hostPlatform.system}.helix
       pkgs.jujutsu
       pkgs.nix-direnv
+      pkgs.pi-coding-agent
       pkgs.poop
       pkgs.starship
       pkgs.tokei
