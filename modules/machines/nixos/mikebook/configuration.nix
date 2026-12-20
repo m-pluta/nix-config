@@ -29,6 +29,49 @@
   # Fingerprint login and sudo
   services.fprintd.enable = true;
 
+  # The function row sends the special functions without Fn
+  services.keyd =
+    let
+      blockRecording = "/sys/class/firmware-attributes/samsung-galaxybook/attributes/block_recording/current_value";
+      # Switch the camera and microphone block on or off
+      toggleCamera = pkgs.writeShellScript "toggle-camera" ''
+        if [ "$(cat ${blockRecording})" = 1 ]; then
+          echo 0 > ${blockRecording}
+        else
+          echo 1 > ${blockRecording}
+        fi
+      '';
+      # Go to the next power profile
+      cycleProfile = pkgs.writeShellScript "cycle-power-profile" ''
+        case "$(${pkgs.power-profiles-daemon}/bin/powerprofilesctl get)" in
+          power-saver) next=balanced ;;
+          balanced) next=performance ;;
+          *) next=power-saver ;;
+        esac
+        ${pkgs.power-profiles-daemon}/bin/powerprofilesctl set "$next"
+      '';
+    in
+    {
+      enable = true;
+      keyboards.internal = {
+        ids = [ "0001:0001" ];
+        settings.main = {
+          f1 = "config";
+          f2 = "brightnessdown";
+          f3 = "brightnessup";
+          f5 = "touchpad_toggle";
+          f6 = "mute";
+          f7 = "volumedown";
+          f8 = "volumeup";
+          f9 = "kbdillumtoggle";
+          f10 = "command(${toggleCamera})";
+          f11 = "command(${cycleProfile})";
+          # Alt+Escape locks the screen
+          f12 = "A-esc";
+        };
+      };
+    };
+
   # Login screen and desktop
   services.displayManager.gdm.enable = true;
   services.xserver.xkb.layout = "gb";
