@@ -41,7 +41,8 @@
           echo 1 > ${blockRecording}
         fi
       '';
-      # Go to the next keyboard backlight level, then back to off
+      # Send the keyboard backlight keys of GNOME, so GNOME shows its popup.
+      # Go up one level, then back to off after the highest level.
       cycleBacklight = pkgs.writeShellScript "cycle-kbd-backlight" ''
         kbd() {
           ${pkgs.systemd}/bin/busctl --system call org.freedesktop.UPower \
@@ -50,7 +51,13 @@
         }
         max=$(kbd GetMaxBrightness | cut -d' ' -f2)
         now=$(kbd GetBrightness | cut -d' ' -f2)
-        kbd SetBrightness i $(( now >= max ? 0 : now + 1 ))
+        if [ "$now" -ge "$max" ]; then
+          for _ in $(seq "$max"); do
+            ${pkgs.keyd}/bin/keyd do kbdillumdown
+          done
+        else
+          ${pkgs.keyd}/bin/keyd do kbdillumup
+        fi
       '';
       # Turn the touchpad on or off in the desktop settings of mikey
       toggleTouchpad = pkgs.writeShellScript "toggle-touchpad" ''
