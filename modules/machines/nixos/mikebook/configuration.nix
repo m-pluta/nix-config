@@ -41,6 +41,31 @@
           echo 1 > ${blockRecording}
         fi
       '';
+      # Go to the next keyboard backlight level, then back to off
+      cycleBacklight = pkgs.writeShellScript "cycle-kbd-backlight" ''
+        kbd() {
+          ${pkgs.systemd}/bin/busctl --system call org.freedesktop.UPower \
+            /org/freedesktop/UPower/KbdBacklight \
+            org.freedesktop.UPower.KbdBacklight "$@"
+        }
+        max=$(kbd GetMaxBrightness | cut -d' ' -f2)
+        now=$(kbd GetBrightness | cut -d' ' -f2)
+        kbd SetBrightness i $(( now >= max ? 0 : now + 1 ))
+      '';
+      # Turn the touchpad on or off in the desktop settings of mikey
+      toggleTouchpad = pkgs.writeShellScript "toggle-touchpad" ''
+        gsettings() {
+          ${pkgs.util-linux}/bin/runuser -u mikey -- env \
+            DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u mikey)/bus \
+            ${pkgs.glib}/bin/gsettings "$@"
+        }
+        schema=org.gnome.desktop.peripherals.touchpad
+        if [ "$(gsettings get $schema send-events)" = "'disabled'" ]; then
+          gsettings set $schema send-events enabled
+        else
+          gsettings set $schema send-events disabled
+        fi
+      '';
       # Go to the next power profile
       cycleProfile = pkgs.writeShellScript "cycle-power-profile" ''
         case "$(${pkgs.power-profiles-daemon}/bin/powerprofilesctl get)" in
@@ -59,11 +84,11 @@
           f1 = "config";
           f2 = "brightnessdown";
           f3 = "brightnessup";
-          f5 = "touchpad_toggle";
+          f5 = "command(${toggleTouchpad})";
           f6 = "mute";
           f7 = "volumedown";
           f8 = "volumeup";
-          f9 = "kbdillumtoggle";
+          f9 = "command(${cycleBacklight})";
           f10 = "command(${toggleCamera})";
           f11 = "command(${cycleProfile})";
           # Alt+Escape locks the screen
